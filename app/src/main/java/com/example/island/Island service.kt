@@ -1,69 +1,57 @@
 package com.example.island
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
-import android.content.BroadcastReceiver
-import android.content.ComponentName
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.graphics.Color
-import android.graphics.PixelFormat
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.media.MediaMetadata
+import android.animation.*
+import android.app.*
+import android.content.*
+import android.graphics.*
+import android.graphics.drawable.*
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.*
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
-import android.os.BatteryManager
-import android.os.Build
-import android.os.Handler
-import android.os.IBinder
-import android.os.Looper
-import android.os.VibrationEffect
-import android.os.Vibrator
+import android.os.*
+import android.provider.Settings
 import android.text.TextUtils
-import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
-import android.view.WindowManager
+import android.view.*
 import android.view.animation.OvershootInterpolator
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.TextView
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.exp
-import kotlin.math.max
-import kotlin.math.min
+import android.widget.*
+import kotlin.math.*
 
 class IslandService : Service() {
     companion object { var instance: IslandService? = null }
 
-    private val glass = 0x26FFFFFF
     private val orange = Color.parseColor("#FF9F0A")
     private val red = Color.parseColor("#FF453A")
     private val green = Color.parseColor("#30D158")
 
     private lateinit var wm: WindowManager
+    private lateinit var am: AudioManager
+    private lateinit var cm: CameraManager
     private lateinit var root: LinearLayout
     private lateinit var lp: WindowManager.LayoutParams
     private lateinit var hit: View
     private lateinit var hlp: WindowManager.LayoutParams
-    private lateinit var bg: GradientDrawable
+    private lateinit var rim: GradientDrawable
+    private lateinit var fill: GradientDrawable
+    private lateinit var gloss: GradientDrawable
     private lateinit var info: TextView
     private lateinit var playBtn: ImageView
     private lateinit var controls: LinearLayout
-    private lateinit var timers: LinearLayout
+    private lateinit var toggles: LinearLayout
+    private lateinit var volRow: LinearLayout
     private lateinit var callRow: LinearLayout
+    private lateinit var torchBtn: TextView
+    private lateinit var ringBtn: TextView
+    private lateinit var timerBtn: TextView
+    private lateinit var vol: SeekBar
     private val h = Handler(Looper.getMainLooper())
     private var anim: ValueAnimator? = null
+    private var camId: String? = null
+    private var torch = false
+    private var timerStep = 0
+    private var seeking = false
     private var mode = 0 // 0 pill, 1 peek, 2 full, 3 call
     private var lastKey = -1
     private var downY = 0f
@@ -79,17 +67,24 @@ class IslandService : Service() {
     override fun onBind(i: Intent?): IBinder? = null
     override fun onStartCommand(i: Intent?, f: Int, id: Int) = START_STICKY
 
+    private fun battery(): Int {
+        val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return 0
+        return b.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / max(1, b.getIntExtra(BatteryManager.EXTRA_SCALE, 100))
+    }
+
     private val power = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
-            val b = this@IslandService.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            val pct = if (b == null) 0 else
-                b.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / max(1, b.getIntExtra(BatteryManager.EXTRA_SCALE, 100))
+            val pct = battery()
             when (i.action) {
                 Intent.ACTION_POWER_CONNECTED -> peek("⚡ Charging · $pct%", 3500)
                 Intent.ACTION_POWER_DISCONNECTED -> peek("🔋 Unplugged · $pct%", 3500)
                 Intent.ACTION_BATTERY_LOW -> peek("🪫 Battery low · $pct%", 4500)
             }
         }
+    }
+
+    private val torchCb = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(id: String, on: Boolean) { torch = on }
     }
 
     override fun onCreate() {
@@ -100,6 +95,12 @@ class IslandService : Service() {
         startForeground(1, Notification.Builder(this, "island")
             .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Island is running").build())
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        am = getSystemService(AudioManager::class.java)
+        cm = getSystemService(CameraManager::class.java)
+        camId = try {
+            cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
+        } catch (e: Exception) { null }
+        try { cm.registerTorchCallback(torchCb, h) } catch (e: Exception) {}
         build()
         registerReceiver(power, IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED)
@@ -113,6 +114,7 @@ class IslandService : Service() {
         instance = null
         anim?.cancel()
         h.removeCallbacksAndMessages(null)
+        try { cm.unregisterTorchCallback(torchCb) } catch (e: Exception) {}
         try { unregisterReceiver(power) } catch (e: Exception) {}
         try { wm.removeView(root) } catch (e: Exception) {}
         try { wm.removeView(hit) } catch (e: Exception) {}
@@ -124,23 +126,36 @@ class IslandService : Service() {
             .getActiveSessions(ComponentName(this, NotifListener::class.java)).firstOrNull()
     } catch (e: SecurityException) { null }
 
-    private fun iconBtn(res: Int, fill: Int, tint: Int, size: Int = 48, f: () -> Unit) = ImageView(this).apply {
-        setImageResource(res); setColorFilter(tint)
-        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(fill) }
+    // frosted glass disc: gradient rim + soft translucent body
+    private fun disc(on: Boolean): LayerDrawable {
+        val r = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            intArrayOf(0x99FFFFFF.toInt(), 0x14FFFFFF, 0x44FFFFFF)).apply { shape = GradientDrawable.OVAL }
+        val f = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            if (on) intArrayOf(0xFFFFFFFF.toInt(), 0xFFD6D6DC.toInt()) else intArrayOf(0x3CFFFFFF, 0x12FFFFFF)
+        ).apply { shape = GradientDrawable.OVAL }
+        return LayerDrawable(arrayOf(r, f)).apply { setLayerInset(1, dp(1), dp(1), dp(1), dp(1)) }
+    }
+
+    private fun iconBtn(res: Int, tint: Int, size: Int, bgd: Drawable, f: () -> Unit) = ImageView(this).apply {
+        setImageResource(res); setColorFilter(tint); background = bgd
         setPadding(dp(size / 4), dp(size / 4), dp(size / 4), dp(size / 4))
         layoutParams = LinearLayout.LayoutParams(dp(size), dp(size)).apply { setMargins(dp(8), 0, dp(8), 0) }
         setOnClickListener { f(); if (mode == 2) poke(6000) }
     }
 
-    private fun chip(t: String, f: () -> Unit) = TextView(this).apply {
-        text = t; setTextColor(Color.WHITE); textSize = 13f; gravity = Gravity.CENTER
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        setPadding(dp(14), dp(7), dp(14), dp(7))
-        background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(glass) }
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(dp(4), 0, dp(4), 0) }
+    private fun tog(e: String, f: () -> Unit) = TextView(this).apply {
+        text = e; textSize = 17f; gravity = Gravity.CENTER; tag = false
+        background = disc(false)
+        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { setMargins(dp(6), 0, dp(6), 0) }
         setOnClickListener { f(); poke(6000) }
+    }
+
+    private fun tint(v: View, on: Boolean) { if (v.tag != on) { v.tag = on; v.background = disc(on) } }
+
+    private fun openSettings(i: Intent) {
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try { startActivity(i) } catch (e: Exception) {}
+        setMode(0)
     }
 
     private fun squish(down: Boolean) {
@@ -149,15 +164,29 @@ class IslandService : Service() {
             .setInterpolator(OvershootInterpolator(3f)).start()
     }
 
+    // f = 0 (closed, near-black) .. 1 (open, see-through glass)
+    private fun paint(height: Int, f: Float) {
+        val r = min(height / 2f, dp(34).toFloat())
+        rim.cornerRadius = r
+        fill.cornerRadius = max(0f, r - dp(1))
+        gloss.cornerRadius = fill.cornerRadius
+        val a = (250 - 110 * f).toInt()
+        fill.setColors(intArrayOf(Color.argb(a, 46, 46, 54), Color.argb(a, 10, 10, 14)))
+        gloss.alpha = (255 * f).toInt()
+    }
+
     private fun build() {
-        bg = GradientDrawable().apply {
-            setColor(Color.argb(245, 18, 18, 22)); cornerRadius = dp(18).toFloat(); setStroke(dp(1), 0x33FFFFFF)
-        }
+        rim = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xB0FFFFFF.toInt(), 0x10FFFFFF, 0x55FFFFFF))
+        fill = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xFA2E2E36.toInt(), 0xFA0A0A0E.toInt()))
+        gloss = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x30FFFFFF, 0x00FFFFFF))
+        val bgL = LayerDrawable(arrayOf(rim, fill, gloss))
+        for (i in 1..2) bgL.setLayerInset(i, dp(1), dp(1), dp(1), dp(1))
+        paint(dp(36), 0f)
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(4), dp(16), dp(4))
-            background = bg
+            background = bgL
             setOnClickListener {
                 if (dragged) return@setOnClickListener
                 when (mode) { 0, 1 -> setMode(2); 2 -> setMode(0) }
@@ -177,40 +206,79 @@ class IslandService : Service() {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = 2; ellipsize = TextUtils.TruncateAt.END
         }
-        playBtn = iconBtn(android.R.drawable.ic_media_play, Color.WHITE, Color.BLACK, 56) {
+        playBtn = iconBtn(android.R.drawable.ic_media_play, Color.BLACK, 56, disc(true)) {
             val c = ctl()
             if (c?.playbackState?.state == PlaybackState.STATE_PLAYING) c.transportControls.pause()
             else c?.transportControls?.play()
         }
         controls = LinearLayout(this).apply {
             gravity = Gravity.CENTER; visibility = View.GONE; alpha = 0f
-            addView(iconBtn(android.R.drawable.ic_media_previous, glass, Color.WHITE) { ctl()?.transportControls?.skipToPrevious() })
+            addView(iconBtn(android.R.drawable.ic_media_previous, Color.WHITE, 48, disc(false)) { ctl()?.transportControls?.skipToPrevious() })
             addView(playBtn)
-            addView(iconBtn(android.R.drawable.ic_media_next, glass, Color.WHITE) { ctl()?.transportControls?.skipToNext() })
+            addView(iconBtn(android.R.drawable.ic_media_next, Color.WHITE, 48, disc(false)) { ctl()?.transportControls?.skipToNext() })
         }
-        timers = LinearLayout(this).apply {
+        torchBtn = tog("🔦") { camId?.let { try { cm.setTorchMode(it, !torch) } catch (e: Exception) {} } }
+        ringBtn = tog("🔔") {
+            try {
+                am.ringerMode = if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL)
+                    AudioManager.RINGER_MODE_VIBRATE else AudioManager.RINGER_MODE_NORMAL
+            } catch (e: Exception) {}
+        }
+        timerBtn = tog("⏱") {
+            timerStep = (timerStep + 1) % 4
+            timerEnd = if (timerStep == 0) 0L else System.currentTimeMillis() + listOf(0, 1, 5, 10)[timerStep] * 60000L
+        }
+        toggles = LinearLayout(this).apply {
             gravity = Gravity.CENTER; visibility = View.GONE; alpha = 0f
-            for (m in listOf(1, 5, 10)) addView(chip("${m}m") { timerEnd = System.currentTimeMillis() + m * 60000L })
-            addView(chip("Cancel") { timerEnd = 0 }.apply { setTextColor(red) })
+            addView(torchBtn); addView(ringBtn)
+            addView(tog("📶") {
+                openSettings(Intent(if (Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_INTERNET_CONNECTIVITY
+                    else Settings.ACTION_WIFI_SETTINGS))
+            })
+            addView(tog("🔵") { openSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) })
+            addView(timerBtn)
+        }
+        vol = SeekBar(this).apply {
+            max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            progress = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val tr = GradientDrawable().apply { cornerRadius = dp(3).toFloat(); setSize(0, dp(6)); setColor(0x30FFFFFF) }
+            val pg = ClipDrawable(GradientDrawable().apply { cornerRadius = dp(3).toFloat(); setSize(0, dp(6)); setColor(Color.WHITE) },
+                Gravity.START, ClipDrawable.HORIZONTAL)
+            progressDrawable = LayerDrawable(arrayOf(tr, pg)).apply { setId(0, android.R.id.background); setId(1, android.R.id.progress) }
+            thumb = GradientDrawable().apply { shape = GradientDrawable.OVAL; setSize(dp(16), dp(16)); setColor(Color.WHITE) }
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) {
+                    if (user) am.setStreamVolume(AudioManager.STREAM_MUSIC, p, 0)
+                }
+                override fun onStartTrackingTouch(s: SeekBar) { seeking = true; h.removeCallbacks(auto) }
+                override fun onStopTrackingTouch(s: SeekBar) { seeking = false; poke(6000) }
+            })
+        }
+        volRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER; visibility = View.GONE; alpha = 0f
+            addView(TextView(this@IslandService).apply { text = "🔈"; textSize = 16f })
+            addView(vol, LinearLayout.LayoutParams(dp(230), LinearLayout.LayoutParams.WRAP_CONTENT))
         }
         callRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER; visibility = View.GONE; alpha = 0f
-            addView(iconBtn(android.R.drawable.ic_menu_call, red, Color.WHITE, 60) {
+            addView(iconBtn(android.R.drawable.ic_menu_call, Color.WHITE, 60,
+                GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(red) }) {
                 try { callDecline?.send() } catch (e: Exception) {}
                 endCall()
             }.apply { rotation = 135f })
-            addView(iconBtn(android.R.drawable.ic_menu_call, green, Color.WHITE, 60) {
+            addView(iconBtn(android.R.drawable.ic_menu_call, Color.WHITE, 60,
+                GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(green) }) {
                 try { callAnswer?.send() } catch (e: Exception) {}
                 endCall()
             })
         }
         val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
         root.addView(info)
-        root.addView(controls, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(10) })
-        root.addView(timers, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(12); bottomMargin = dp(6) })
+        root.addView(controls, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(8) })
+        root.addView(toggles, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(10) })
+        root.addView(volRow, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(8); bottomMargin = dp(6) })
         root.addView(callRow, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(10) })
 
-        // big invisible tap zone behind the pill (easier with a screen protector)
         hit = View(this).apply {
             setOnTouchListener { _, e ->
                 when (e.action) {
@@ -223,23 +291,17 @@ class IslandService : Service() {
                 true
             }
         }
-        hlp = WindowManager.LayoutParams(
-            dp(190), dp(56), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = 0 }
+        val fl = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        hlp = WindowManager.LayoutParams(dp(190), dp(56), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, fl, PixelFormat.TRANSLUCENT)
+            .apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = 0 }
         wm.addView(hit, hlp)
 
-        lp = WindowManager.LayoutParams(
-            dp(126), dp(36), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = dp(10) }
+        lp = WindowManager.LayoutParams(dp(126), dp(36), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, fl, PixelFormat.TRANSLUCENT)
+            .apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = dp(10) }
         if (Build.VERSION.SDK_INT >= 31) {
             lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-            lp.blurBehindRadius = dp(30)
+            lp.blurBehindRadius = dp(50)
         }
         wm.addView(root, lp)
     }
@@ -256,9 +318,7 @@ class IslandService : Service() {
                 val t = it.animatedValue as Float
                 lp.width = max(dp(20), (w0 + (w - w0) * spring(t, 6f, (2.5 * PI).toFloat())).toInt())
                 lp.height = max(dp(20), (h0 + (hh - h0) * spring(t, 7f, (2.1 * PI).toFloat())).toInt())
-                bg.cornerRadius = min(lp.height / 2f, dp(34).toFloat())
-                val f = ((lp.height - dp(36)).toFloat() / dp(164)).coerceIn(0f, 1f)
-                bg.setColor(Color.argb((245 - 85 * f).toInt(), 18, 18, 22))
+                paint(lp.height, ((lp.height - dp(36)).toFloat() / dp(210)).coerceIn(0f, 1f))
                 try { wm.updateViewLayout(root, lp) } catch (e: Exception) {}
             }
             addListener(object : AnimatorListenerAdapter() {
@@ -305,10 +365,10 @@ class IslandService : Service() {
         when (m) {
             0 -> animateTo(dp(126), dp(36))
             1 -> animateTo(dp(290), dp(64))
-            2 -> { animateTo(dp(340), dp(200)); poke(6000) }
+            2 -> { animateTo(dp(340), dp(246)); poke(6000) }
             else -> animateTo(dp(340), dp(150))
         }
-        sync(controls); sync(timers); sync(callRow)
+        sync(controls); sync(toggles); sync(volRow); sync(callRow)
     }
 
     private fun peek(msg: String, ms: Long) {
@@ -334,7 +394,7 @@ class IslandService : Service() {
         override fun run() {
             val now = System.currentTimeMillis()
             if (timerEnd != 0L && now >= timerEnd) {
-                timerEnd = 0
+                timerEnd = 0; timerStep = 0
                 getSystemService(Vibrator::class.java)
                     .vibrate(VibrationEffect.createOneShot(500, VibrationEffect.DEFAULT_AMPLITUDE))
                 peek("Timer done ⏰", 4000)
@@ -342,13 +402,17 @@ class IslandService : Service() {
             val c = ctl()
             val playing = c?.playbackState?.state == PlaybackState.STATE_PLAYING
             playBtn.setImageResource(if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
+            if (!seeking) vol.progress = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            tint(torchBtn, torch)
+            tint(timerBtn, timerEnd != 0L)
+            ringBtn.text = if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL) "🔔" else "📳"
             val t = if (timerEnd != 0L) fmt((timerEnd - now) / 1000) else ""
             val key = when { mode == 3 -> 0; now < notifUntil -> 1; mode == 2 -> 2; else -> 3 }
             val text = when (key) {
                 0 -> callText
                 1 -> notifMsg
                 2 -> (c?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Nothing playing") +
-                    if (t.isNotEmpty()) "  ·  $t" else ""
+                    "  ·  🔋${battery()}%" + if (t.isNotEmpty()) "  ·  ⏱ $t" else ""
                 else -> t
             }
             info.setTextColor(if (key == 3 && t.isNotEmpty()) orange else Color.WHITE)
