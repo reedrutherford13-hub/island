@@ -9,6 +9,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadata
 import android.media.session.MediaController
@@ -25,6 +26,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.PI
@@ -36,11 +38,16 @@ import kotlin.math.min
 class IslandService : Service() {
     companion object { var instance: IslandService? = null }
 
+    private val gray = Color.parseColor("#2C2C2E")
+    private val orange = Color.parseColor("#FF9F0A")
+    private val red = Color.parseColor("#FF453A")
+
     private lateinit var wm: WindowManager
     private lateinit var root: LinearLayout
     private lateinit var lp: WindowManager.LayoutParams
     private lateinit var bg: GradientDrawable
     private lateinit var info: TextView
+    private lateinit var playBtn: ImageView
     private lateinit var controls: LinearLayout
     private lateinit var timers: LinearLayout
     private val h = Handler(Looper.getMainLooper())
@@ -79,14 +86,29 @@ class IslandService : Service() {
             .getActiveSessions(ComponentName(this, NotifListener::class.java)).firstOrNull()
     } catch (e: SecurityException) { null }
 
-    private fun btn(t: String, f: () -> Unit) = TextView(this).apply {
-        text = t; setTextColor(Color.WHITE); textSize = 22f; gravity = Gravity.CENTER
-        setPadding(dp(16), dp(6), dp(16), dp(6))
+    private fun iconBtn(res: Int, fill: Int, tint: Int, size: Int = 48, f: () -> Unit) = ImageView(this).apply {
+        setImageResource(res); setColorFilter(tint)
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(fill) }
+        setPadding(dp(size / 4), dp(size / 4), dp(size / 4), dp(size / 4))
+        layoutParams = LinearLayout.LayoutParams(dp(size), dp(size)).apply { setMargins(dp(8), 0, dp(8), 0) }
+        setOnClickListener { f(); poke() }
+    }
+
+    private fun chip(t: String, f: () -> Unit) = TextView(this).apply {
+        text = t; setTextColor(Color.WHITE); textSize = 13f; gravity = Gravity.CENTER
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setPadding(dp(14), dp(7), dp(14), dp(7))
+        background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(gray) }
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(dp(4), 0, dp(4), 0) }
         setOnClickListener { f(); poke() }
     }
 
     private fun build() {
-        bg = GradientDrawable().apply { setColor(Color.BLACK); cornerRadius = dp(18).toFloat() }
+        bg = GradientDrawable().apply {
+            setColor(Color.BLACK); cornerRadius = dp(18).toFloat(); setStroke(dp(1), 0x22FFFFFF)
+        }
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -104,25 +126,30 @@ class IslandService : Service() {
             }
         }
         info = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 13f; gravity = Gravity.CENTER
+            setTextColor(Color.WHITE); textSize = 14f; gravity = Gravity.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = 2; ellipsize = TextUtils.TruncateAt.END
+        }
+        playBtn = iconBtn(android.R.drawable.ic_media_play, Color.WHITE, Color.BLACK, 56) {
+            val c = ctl()
+            if (c?.playbackState?.state == PlaybackState.STATE_PLAYING) c.transportControls.pause()
+            else c?.transportControls?.play()
         }
         controls = LinearLayout(this).apply {
             gravity = Gravity.CENTER; visibility = View.GONE; alpha = 0f
-            addView(btn("⏮") { ctl()?.transportControls?.skipToPrevious() })
-            addView(btn("⏯") {
-                val c = ctl()
-                if (c?.playbackState?.state == PlaybackState.STATE_PLAYING) c.transportControls.pause()
-                else c?.transportControls?.play()
-            })
-            addView(btn("⏭") { ctl()?.transportControls?.skipToNext() })
+            addView(iconBtn(android.R.drawable.ic_media_previous, gray, Color.WHITE) { ctl()?.transportControls?.skipToPrevious() })
+            addView(playBtn)
+            addView(iconBtn(android.R.drawable.ic_media_next, gray, Color.WHITE) { ctl()?.transportControls?.skipToNext() })
         }
         timers = LinearLayout(this).apply {
             gravity = Gravity.CENTER; visibility = View.GONE; alpha = 0f
-            for (m in listOf(1, 5, 10)) addView(btn("⏱${m}m") { timerEnd = System.currentTimeMillis() + m * 60000L }.apply { textSize = 15f })
-            addView(btn("✕") { timerEnd = 0 }.apply { textSize = 15f })
+            for (m in listOf(1, 5, 10)) addView(chip("${m}m") { timerEnd = System.currentTimeMillis() + m * 60000L })
+            addView(chip("Cancel") { timerEnd = 0 }.apply { setTextColor(red) })
         }
-        root.addView(info); root.addView(controls); root.addView(timers)
+        val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+        root.addView(info)
+        root.addView(controls, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(10) })
+        root.addView(timers, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(12); bottomMargin = dp(6) })
 
         lp = WindowManager.LayoutParams(
             dp(126), dp(36), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -133,7 +160,6 @@ class IslandService : Service() {
         wm.addView(root, lp)
     }
 
-    // damped spring: overshoots, then settles on 1
     private fun spring(t: Float, damping: Float, freq: Float): Float =
         1f - exp(-damping * t) * cos(freq * t)
 
@@ -148,14 +174,14 @@ class IslandService : Service() {
                 val hp = spring(t, 7f, (2.1 * PI).toFloat())
                 lp.width = max(dp(20), (w0 + (w - w0) * wp).toInt())
                 lp.height = max(dp(20), (h0 + (hh - h0) * hp).toInt())
-                bg.cornerRadius = min(lp.height / 2f, dp(32).toFloat())
+                bg.cornerRadius = min(lp.height / 2f, dp(34).toFloat())
                 try { wm.updateViewLayout(root, lp) } catch (e: Exception) {}
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(a: android.animation.Animator) {
                     if (anim === a) {
                         lp.width = w; lp.height = hh
-                        bg.cornerRadius = min(hh / 2f, dp(32).toFloat())
+                        bg.cornerRadius = min(hh / 2f, dp(34).toFloat())
                         try { wm.updateViewLayout(root, lp) } catch (e: Exception) {}
                     }
                 }
@@ -169,7 +195,7 @@ class IslandService : Service() {
 
     private fun expand() {
         expanded = true
-        animateTo(dp(340), dp(170))
+        animateTo(dp(340), dp(200))
         for (v in listOf(controls, timers)) {
             v.visibility = View.VISIBLE
             v.animate().alpha(1f).setStartDelay(150).setDuration(250).start()
@@ -203,12 +229,16 @@ class IslandService : Service() {
                     .vibrate(VibrationEffect.createOneShot(500, VibrationEffect.DEFAULT_AMPLITUDE))
                 showNotif("Timer done ⏰")
             }
-            val t = if (timerEnd != 0L) "⏱ " + fmt((timerEnd - now) / 1000) else ""
+            val c = ctl()
+            val playing = c?.playbackState?.state == PlaybackState.STATE_PLAYING
+            playBtn.setImageResource(if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
+            val t = if (timerEnd != 0L) fmt((timerEnd - now) / 1000) else ""
+            info.setTextColor(if (!expanded && t.isNotEmpty() && now >= notifUntil) orange else Color.WHITE)
             info.text = when {
                 now < notifUntil -> notifMsg
                 expanded -> {
-                    val title = ctl()?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
-                    (if (title != null) "🎵 $title" else "Nothing playing") + if (t.isNotEmpty()) "  $t" else ""
+                    val title = c?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
+                    (title ?: "Nothing playing") + if (t.isNotEmpty()) "  ·  $t" else ""
                 }
                 else -> t
             }
