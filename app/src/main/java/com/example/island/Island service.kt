@@ -21,11 +21,17 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
 
 class IslandService : Service() {
     companion object { var instance: IslandService? = null }
@@ -33,10 +39,12 @@ class IslandService : Service() {
     private lateinit var wm: WindowManager
     private lateinit var root: LinearLayout
     private lateinit var lp: WindowManager.LayoutParams
+    private lateinit var bg: GradientDrawable
     private lateinit var info: TextView
     private lateinit var controls: LinearLayout
     private lateinit var timers: LinearLayout
     private val h = Handler(Looper.getMainLooper())
+    private var anim: ValueAnimator? = null
     private var expanded = false
     private var timerEnd = 0L
     private var notifMsg = ""
@@ -60,6 +68,7 @@ class IslandService : Service() {
 
     override fun onDestroy() {
         instance = null
+        anim?.cancel()
         h.removeCallbacksAndMessages(null)
         try { wm.removeView(root) } catch (e: Exception) {}
         super.onDestroy()
@@ -77,19 +86,29 @@ class IslandService : Service() {
     }
 
     private fun build() {
+        bg = GradientDrawable().apply { setColor(Color.BLACK); cornerRadius = dp(18).toFloat() }
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(4), dp(16), dp(4))
-            background = GradientDrawable().apply { setColor(Color.BLACK); cornerRadius = dp(32).toFloat() }
+            background = bg
             setOnClickListener { if (expanded) collapse() else expand() }
+            setOnTouchListener { v, e ->
+                when (e.action) {
+                    MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(350)
+                            .setInterpolator(OvershootInterpolator(3f)).start()
+                }
+                false
+            }
         }
         info = TextView(this).apply {
             setTextColor(Color.WHITE); textSize = 13f; gravity = Gravity.CENTER
             maxLines = 2; ellipsize = TextUtils.TruncateAt.END
         }
         controls = LinearLayout(this).apply {
-            gravity = Gravity.CENTER; visibility = View.GONE
+            gravity = Gravity.CENTER; visibility = View.GONE; alpha = 0f
             addView(btn("⏮") { ctl()?.transportControls?.skipToPrevious() })
             addView(btn("⏯") {
                 val c = ctl()
@@ -99,7 +118,7 @@ class IslandService : Service() {
             addView(btn("⏭") { ctl()?.transportControls?.skipToNext() })
         }
         timers = LinearLayout(this).apply {
-            gravity = Gravity.CENTER; visibility = View.GONE
+            gravity = Gravity.CENTER; visibility = View.GONE; alpha = 0f
             for (m in listOf(1, 5, 10)) addView(btn("⏱${m}m") { timerEnd = System.currentTimeMillis() + m * 60000L }.apply { textSize = 15f })
             addView(btn("✕") { timerEnd = 0 }.apply { textSize = 15f })
         }
@@ -114,16 +133,33 @@ class IslandService : Service() {
         wm.addView(root, lp)
     }
 
+    // damped spring: overshoots, then settles on 1
+    private fun spring(t: Float, damping: Float, freq: Float): Float =
+        1f - exp(-damping * t) * cos(freq * t)
+
     private fun animateTo(w: Int, hh: Int) {
+        anim?.cancel()
         val w0 = lp.width; val h0 = lp.height
-        ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 350; interpolator = OvershootInterpolator(1.2f)
+        anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 600
             addUpdateListener {
-                val f = it.animatedValue as Float
-                lp.width = (w0 + (w - w0) * f).toInt()
-                lp.height = (h0 + (hh - h0) * f).toInt()
+                val t = it.animatedValue as Float
+                val wp = spring(t, 6f, (2.5 * PI).toFloat())
+                val hp = spring(t, 7f, (2.1 * PI).toFloat())
+                lp.width = max(dp(20), (w0 + (w - w0) * wp).toInt())
+                lp.height = max(dp(20), (h0 + (hh - h0) * hp).toInt())
+                bg.cornerRadius = min(lp.height / 2f, dp(32).toFloat())
                 try { wm.updateViewLayout(root, lp) } catch (e: Exception) {}
             }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: android.animation.Animator) {
+                    if (anim === a) {
+                        lp.width = w; lp.height = hh
+                        bg.cornerRadius = min(hh / 2f, dp(32).toFloat())
+                        try { wm.updateViewLayout(root, lp) } catch (e: Exception) {}
+                    }
+                }
+            })
             start()
         }
     }
@@ -134,14 +170,20 @@ class IslandService : Service() {
     private fun expand() {
         expanded = true
         animateTo(dp(340), dp(170))
-        h.postDelayed({ if (expanded) { controls.visibility = View.VISIBLE; timers.visibility = View.VISIBLE } }, 150)
+        for (v in listOf(controls, timers)) {
+            v.visibility = View.VISIBLE
+            v.animate().alpha(1f).setStartDelay(150).setDuration(250).start()
+        }
         poke()
     }
 
     private fun collapse() {
         expanded = false
         h.removeCallbacks(auto)
-        controls.visibility = View.GONE; timers.visibility = View.GONE
+        for (v in listOf(controls, timers)) {
+            v.animate().alpha(0f).setStartDelay(0).setDuration(120)
+                .withEndAction { if (!expanded) v.visibility = View.GONE }.start()
+        }
         animateTo(dp(126), dp(36))
     }
 
