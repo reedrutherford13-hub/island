@@ -152,6 +152,7 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
     private var box: FrameLayout? = null
     private var orb: OrbView? = null
     private var panel: LinearLayout? = null
+    private var assistant: Assistant? = null
     private var pillShape: GradientDrawable? = null
     private var params: WindowManager.LayoutParams? = null
     private var anim: ValueAnimator? = null
@@ -271,12 +272,12 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
     }
 
     fun toggle() {
-        if (box == null) show() else hide()
+        if (box == null) show(true) else hide()
     }
 
     fun toggleSettings() {
         if (closing) return
-        if (box == null) show()
+        if (box == null) show(false)
         if (box == null) return
         if (panel == null) showPanel() else hidePanel()
     }
@@ -319,28 +320,32 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
         }.start()
     }
 
-    fun show() {
+    fun show(greet: Boolean = true) {
         if (box != null) return
         try {
-            open()
+            open(greet)
         } catch (ex: Exception) {
             toast("Orb failed: " + ex.javaClass.simpleName + " " + ex.message)
         }
     }
 
-    private fun open() {
+    private fun open(greet: Boolean) {
         val p = pill()
         startW = max(p.width, dp(40))
         startH = max(p.height, dp(20))
 
         val prefs = context.getSharedPreferences("orb", Context.MODE_PRIVATE)
 
+        if (assistant == null) {
+            assistant = Assistant(context) { s -> orb?.state = s }
+        }
+
         val v = OrbView(context)
         v.orbScale = prefs.getFloat("size", 1f).coerceIn(0.3f, 1.2f)
         applyHue(v, prefs.getInt("hue", 0))
         v.alpha = 0f
         v.setOnClickListener {
-            v.state = OrbState.values()[(v.state.ordinal + 1) % 3]
+            assistant?.tap()
         }
         v.setOnLongClickListener {
             hide()
@@ -384,6 +389,11 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
         a.duration = 750L
         a.interpolator = OvershootInterpolator(1.4f)
         a.addUpdateListener { update(it.animatedValue as Float) }
+        a.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                if (greet && !closing && box != null) assistant?.wake()
+            }
+        })
         anim = a
         a.start()
     }
@@ -391,6 +401,7 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
     fun hide() {
         if (box == null || closing) return
         closing = true
+        assistant?.stop()
         hidePanel()
         anim?.cancel()
         val a = ValueAnimator.ofFloat(progress, 0f)
