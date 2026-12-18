@@ -1,390 +1,457 @@
 package com.example.island
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
-import android.content.Context
-import android.content.SharedPreferences
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.ColorFilter
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.PixelFormat
-import android.graphics.RectF
-import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
-import android.view.Gravity
-import android.view.View
-import android.view.WindowManager
-import android.view.animation.AccelerateDecelerateInterpolator
+import android.animation.*
+import android.app.*
+import android.content.*
+import android.graphics.*
+import android.graphics.drawable.*
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.*
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.*
+import android.provider.Settings
+import android.text.TextUtils
+import android.view.*
 import android.view.animation.OvershootInterpolator
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.SeekBar
-import android.widget.TextView
-import android.widget.Toast
-import kotlin.math.max
-import kotlin.math.min
+import android.widget.*
+import kotlin.math.*
 
-enum class IconKind { TORCH, BELL, VIBRATE, WIFI, BLUETOOTH, TIMER, ORB }
+class IslandService : Service() {
+    companion object { var instance: IslandService? = null }
+    private val orbOverlay by lazy { OrbOverlay(this) { root } }
 
-// simple line icons drawn on a 24 by 24 grid
-class IconDrawable(private val kind: IconKind, private var color: Int = Color.WHITE) : Drawable() {
-    private var alphaValue = 255
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        strokeWidth = 2f
-    }
+    private val orange = Color.parseColor("#FF9F0A")
+    private val red = Color.parseColor("#FF453A")
+    private val green = Color.parseColor("#30D158")
 
-    fun recolor(c: Int) {
-        color = c
-        invalidateSelf()
-    }
-
-    override fun draw(canvas: Canvas) {
-        val b = bounds
-        val s = min(b.width(), b.height()).toFloat()
-        if (s <= 0f) return
-        canvas.save()
-        canvas.translate(b.left + (b.width() - s) / 2f, b.top + (b.height() - s) / 2f)
-        canvas.scale(s / 24f, s / 24f)
-        p.color = color
-        p.alpha = alphaValue * Color.alpha(color) / 255
-        when (kind) {
-            IconKind.TORCH -> {
-                val head = Path()
-                head.moveTo(8f, 2.5f)
-                head.lineTo(16f, 2.5f)
-                head.lineTo(14.5f, 8f)
-                head.lineTo(9.5f, 8f)
-                head.close()
-                canvas.drawPath(head, p)
-                canvas.drawRoundRect(RectF(9.5f, 8f, 14.5f, 21.5f), 2f, 2f, p)
-                canvas.drawLine(12f, 12f, 12f, 15f, p)
-            }
-            IconKind.BELL -> {
-                val bell = Path()
-                bell.moveTo(6f, 17f)
-                bell.lineTo(6f, 11f)
-                bell.cubicTo(6f, 7.7f, 8.7f, 5f, 12f, 5f)
-                bell.cubicTo(15.3f, 5f, 18f, 7.7f, 18f, 11f)
-                bell.lineTo(18f, 17f)
-                bell.lineTo(20f, 19f)
-                bell.lineTo(4f, 19f)
-                bell.close()
-                canvas.drawPath(bell, p)
-                canvas.drawLine(12f, 2.5f, 12f, 5f, p)
-                canvas.drawLine(10f, 21.8f, 14f, 21.8f, p)
-            }
-            IconKind.VIBRATE -> {
-                canvas.drawRoundRect(RectF(8f, 4f, 16f, 20f), 2.5f, 2.5f, p)
-                canvas.drawLine(4.5f, 9f, 4.5f, 15f, p)
-                canvas.drawLine(19.5f, 9f, 19.5f, 15f, p)
-                canvas.drawLine(2f, 10.5f, 2f, 13.5f, p)
-                canvas.drawLine(22f, 10.5f, 22f, 13.5f, p)
-            }
-            IconKind.WIFI -> {
-                val cx = 12f
-                val cy = 19.5f
-                for (r in floatArrayOf(14f, 9.5f, 5f)) {
-                    canvas.drawArc(RectF(cx - r, cy - r, cx + r, cy + r), 225f, 90f, false, p)
-                }
-                canvas.drawPoint(cx, cy, p)
-            }
-            IconKind.BLUETOOTH -> {
-                val bt = Path()
-                bt.moveTo(6.5f, 7.5f)
-                bt.lineTo(17.5f, 16.5f)
-                bt.lineTo(12f, 21f)
-                bt.lineTo(12f, 3f)
-                bt.lineTo(17.5f, 7.5f)
-                bt.lineTo(6.5f, 16.5f)
-                canvas.drawPath(bt, p)
-            }
-            IconKind.TIMER -> {
-                canvas.drawCircle(12f, 13.5f, 8f, p)
-                canvas.drawLine(12f, 13.5f, 12f, 9f, p)
-                canvas.drawLine(9.5f, 2.5f, 14.5f, 2.5f, p)
-            }
-            IconKind.ORB -> {
-                canvas.drawCircle(12f, 12f, 8.5f, p)
-                canvas.drawCircle(12f, 12f, 3.5f, p)
-            }
-        }
-        canvas.restore()
-    }
-
-    override fun setAlpha(alpha: Int) {
-        alphaValue = alpha
-        invalidateSelf()
-    }
-
-    override fun setColorFilter(cf: ColorFilter?) {
-        p.colorFilter = cf
-        invalidateSelf()
-    }
-
-    @Suppress("DEPRECATION")
-    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-}
-
-class OrbOverlay(private val context: Context, private val pill: () -> View) {
-    private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private fun dp(v: Int) = (v * context.resources.displayMetrics.density).toInt()
-
-    private var box: FrameLayout? = null
-    private var orb: OrbView? = null
-    private var glow: View? = null
-    private var panel: LinearLayout? = null
-    private var pillShape: GradientDrawable? = null
-    private var glowShape: GradientDrawable? = null
-    private var params: WindowManager.LayoutParams? = null
+    private lateinit var wm: WindowManager
+    private lateinit var am: AudioManager
+    private lateinit var cm: CameraManager
+    private lateinit var root: LinearLayout
+    private lateinit var lp: WindowManager.LayoutParams
+    private lateinit var hit: View
+    private lateinit var hlp: WindowManager.LayoutParams
+    private lateinit var rim: GradientDrawable
+    private lateinit var fill: GradientDrawable
+    private lateinit var gloss: GradientDrawable
+    private lateinit var info: TextView
+    private lateinit var playBtn: ImageView
+    private lateinit var controls: LinearLayout
+    private lateinit var toggles: LinearLayout
+    private lateinit var volRow: LinearLayout
+    private lateinit var callRow: LinearLayout
+    private lateinit var torchBtn: ImageView
+    private lateinit var ringBtn: ImageView
+    private lateinit var timerBtn: ImageView
+    private lateinit var vol: SeekBar
+    private val h = Handler(Looper.getMainLooper())
     private var anim: ValueAnimator? = null
-    private var closing = false
-    private var progress = 0f
-    private var startW = 0
-    private var startH = 0
+    private var camId: String? = null
+    private var torch = false
+    private var timerStep = 0
+    private var seeking = false
+    private var mode = 0 // 0 pill, 1 peek, 2 full, 3 call
+    private var lastKey = -1
+    private var downY = 0f
+    private var dragged = false
+    private var timerEnd = 0L
+    private var notifMsg = ""
+    private var notifUntil = 0L
+    private var callText = ""
+    private var ringKind = IconKind.BELL
+    private var callAnswer: PendingIntent? = null
+    private var callDecline: PendingIntent? = null
 
-    private fun toast(msg: String) {
-        try {
-            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-        } catch (ex: Exception) {
-        }
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    override fun onBind(i: Intent?): IBinder? = null
+    override fun onStartCommand(i: Intent?, f: Int, id: Int) = START_STICKY
+
+    private fun battery(): Int {
+        val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return 0
+        return b.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / max(1, b.getIntExtra(BatteryManager.EXTRA_SCALE, 100))
     }
 
-    private fun applyHue(v: OrbView, shift: Int) {
-        v.colorA = Color.HSVToColor(floatArrayOf((215f + shift) % 360f, 0.85f, 1f))
-        v.colorB = Color.HSVToColor(floatArrayOf((270f + shift) % 360f, 0.7f, 1f))
-    }
-
-    private fun label(t: String): TextView {
-        val tv = TextView(context)
-        tv.text = t
-        tv.setTextColor(Color.WHITE)
-        tv.textSize = 13f
-        tv.setPadding(0, dp(8), 0, 0)
-        return tv
-    }
-
-    private fun buildPanel(v: OrbView, prefs: SharedPreferences): LinearLayout {
-        val col = LinearLayout(context)
-        col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(22), dp(14), dp(22), dp(14))
-        val bg = GradientDrawable()
-        bg.setColor(0x99000000.toInt())
-        bg.cornerRadius = dp(22).toFloat()
-        bg.setStroke(dp(1), 0x22FFFFFF)
-        col.background = bg
-
-        val hint = TextView(context)
-        hint.text = "Tap the orb to change its mood. Hold it to close."
-        hint.setTextColor(0xCCFFFFFF.toInt())
-        hint.textSize = 12f
-        col.addView(hint)
-
-        col.addView(label("Size"))
-        val sizeBar = SeekBar(context)
-        sizeBar.max = 100
-        sizeBar.progress = ((v.orbScale - 0.3f) / 0.9f * 100f).toInt().coerceIn(0, 100)
-        sizeBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                v.orbScale = 0.3f + p / 100f * 0.9f
-                prefs.edit().putFloat("size", v.orbScale).apply()
+    private val power = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val pct = battery()
+            when (i.action) {
+                Intent.ACTION_POWER_CONNECTED -> peek("⚡ Charging · $pct%", 3500)
+                Intent.ACTION_POWER_DISCONNECTED -> peek("🔋 Unplugged · $pct%", 3500)
+                Intent.ACTION_BATTERY_LOW -> peek("🪫 Battery low · $pct%", 4500)
             }
-            override fun onStartTrackingTouch(s: SeekBar?) {}
-            override fun onStopTrackingTouch(s: SeekBar?) {}
+        }
+    }
+
+    private val torchCb = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(id: String, on: Boolean) { torch = on }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(NotificationChannel("island", "Island", NotificationManager.IMPORTANCE_MIN))
+        startForeground(1, Notification.Builder(this, "island")
+            .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Island is running").build())
+        wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        am = getSystemService(AudioManager::class.java)
+        cm = getSystemService(CameraManager::class.java)
+        camId = try {
+            cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
+        } catch (e: Exception) { null }
+        try { cm.registerTorchCallback(torchCb, h) } catch (e: Exception) {}
+        build()
+        registerReceiver(power, IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_BATTERY_LOW)
         })
-        col.addView(sizeBar)
-
-        col.addView(label("Color"))
-        val hueBar = SeekBar(context)
-        hueBar.max = 360
-        hueBar.progress = prefs.getInt("hue", 0).coerceIn(0, 360)
-        hueBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                applyHue(v, p)
-                prefs.edit().putInt("hue", p).apply()
-            }
-            override fun onStartTrackingTouch(s: SeekBar?) {}
-            override fun onStopTrackingTouch(s: SeekBar?) {}
-        })
-        col.addView(hueBar)
-        return col
+        h.post(ticker)
     }
 
-    fun toggle() {
-        if (box == null) show() else hide()
-    }
-
-    fun show() {
-        if (box != null) return
-        try {
-            open()
-        } catch (ex: Exception) {
-            toast("Orb failed: " + ex.javaClass.simpleName + " " + ex.message)
-        }
-    }
-
-    private fun open() {
-        val p = pill()
-        startW = max(p.width, dp(40))
-        startH = max(p.height, dp(20))
-
-        val prefs = context.getSharedPreferences("orb", Context.MODE_PRIVATE)
-
-        val v = OrbView(context)
-        v.orbScale = prefs.getFloat("size", 1f).coerceIn(0.3f, 1.2f)
-        applyHue(v, prefs.getInt("hue", 0))
-        v.alpha = 0f
-        v.setOnClickListener {
-            v.state = OrbState.values()[(v.state.ordinal + 1) % 3]
-        }
-        v.setOnLongClickListener {
-            hide()
-            true
-        }
-
-        // solid pill look that fades out while the orb grows
-        val ps = GradientDrawable()
-        ps.setColor(0xFA0A0A0E.toInt())
-        ps.setStroke(dp(1), 0x33FFFFFF)
-        ps.cornerRadius = min(startW, startH) / 2f
-
-        // soft dark haze that fades in behind the dust
-        val gs = GradientDrawable()
-        gs.setGradientType(GradientDrawable.RADIAL_GRADIENT)
-        gs.setColors(intArrayOf(0xB0000000.toInt(), 0x00000000))
-        gs.setGradientRadius(dp(20).toFloat())
-        val g = View(context)
-        g.background = gs
-        g.alpha = 0f
-
-        val b = FrameLayout(context)
-        b.background = ps
-        b.addView(g, FrameLayout.LayoutParams(-1, -1))
-        b.addView(v, FrameLayout.LayoutParams(-1, -1))
-
-        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        val lp = WindowManager.LayoutParams(
-            startW, startH,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            flags, PixelFormat.TRANSLUCENT
-        )
-        lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        lp.y = dp(10)
-
-        wm.addView(b, lp)
-
-        box = b
-        orb = v
-        glow = g
-        pillShape = ps
-        glowShape = gs
-        params = lp
-        closing = false
-        progress = 0f
-        p.alpha = 0f
-
-        // sliders window at the bottom of the screen
-        try {
-            val pn = buildPanel(v, prefs)
-            pn.alpha = 0f
-            val panelFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-            val pl = WindowManager.LayoutParams(
-                dp(300), WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                panelFlags, PixelFormat.TRANSLUCENT
-            )
-            pl.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            pl.y = dp(48)
-            wm.addView(pn, pl)
-            panel = pn
-        } catch (ex: Exception) {
-            toast("Sliders failed: " + ex.message)
-        }
-
+    override fun onDestroy() {
+        instance = null
         anim?.cancel()
-        val a = ValueAnimator.ofFloat(0f, 1f)
-        a.duration = 750L
-        a.interpolator = OvershootInterpolator(1.4f)
-        a.addUpdateListener { update(it.animatedValue as Float) }
-        anim = a
-        a.start()
+        h.removeCallbacksAndMessages(null)
+        try { cm.unregisterTorchCallback(torchCb) } catch (e: Exception) {}
+        try { unregisterReceiver(power) } catch (e: Exception) {}
+        try { wm.removeView(root) } catch (e: Exception) {}
+        try { wm.removeView(hit) } catch (e: Exception) {}
+        super.onDestroy()
     }
 
-    fun hide() {
-        if (box == null || closing) return
-        closing = true
+    private fun ctl(): MediaController? = try {
+        getSystemService(MediaSessionManager::class.java)
+            .getActiveSessions(ComponentName(this, NotifListener::class.java)).firstOrNull()
+    } catch (e: SecurityException) { null }
+
+    // frosted glass disc: gradient rim + soft translucent body
+    private fun disc(on: Boolean): LayerDrawable {
+        val r = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            intArrayOf(0x99FFFFFF.toInt(), 0x14FFFFFF, 0x44FFFFFF)).apply { shape = GradientDrawable.OVAL }
+        val f = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            if (on) intArrayOf(0xFFFFFFFF.toInt(), 0xFFD6D6DC.toInt()) else intArrayOf(0x3CFFFFFF, 0x12FFFFFF)
+        ).apply { shape = GradientDrawable.OVAL }
+        return LayerDrawable(arrayOf(r, f)).apply { setLayerInset(1, dp(1), dp(1), dp(1), dp(1)) }
+    }
+
+    // clean rounded tile for the toggle row
+    private fun tile(on: Boolean): GradientDrawable {
+        val d = GradientDrawable()
+        d.cornerRadius = dp(13).toFloat()
+        if (on) {
+            d.setColor(0xFFF2F2F7.toInt())
+        } else {
+            d.setColor(0x2EFFFFFF)
+            d.setStroke(dp(1), 0x1FFFFFFF)
+        }
+        return d
+    }
+
+    private fun iconBtn(res: Int, tint: Int, size: Int, bgd: Drawable, f: () -> Unit) = ImageView(this).apply {
+        setImageResource(res); setColorFilter(tint); background = bgd
+        setPadding(dp(size / 4), dp(size / 4), dp(size / 4), dp(size / 4))
+        layoutParams = LinearLayout.LayoutParams(dp(size), dp(size)).apply { setMargins(dp(8), 0, dp(8), 0) }
+        setOnClickListener { f(); if (mode == 2) poke(6000) }
+    }
+
+    private fun tog(kind: IconKind, f: () -> Unit) = ImageView(this).apply {
+        setImageDrawable(IconDrawable(kind))
+        tag = false
+        scaleType = ImageView.ScaleType.CENTER
+        background = tile(false)
+        setPadding(dp(10), dp(10), dp(10), dp(10))
+        layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply { setMargins(dp(4), 0, dp(4), 0) }
+        setOnClickListener { f(); poke(6000) }
+    }
+
+    private fun tint(v: ImageView, on: Boolean) {
+        if (v.tag != on) {
+            v.tag = on
+            v.background = tile(on)
+            (v.drawable as? IconDrawable)?.recolor(if (on) 0xFF111114.toInt() else Color.WHITE)
+        }
+    }
+
+    private fun openSettings(i: Intent) {
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try { startActivity(i) } catch (e: Exception) {}
+        setMode(0)
+    }
+
+    private fun squish(down: Boolean) {
+        if (down) root.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+        else root.animate().scaleX(1f).scaleY(1f).setDuration(350)
+            .setInterpolator(OvershootInterpolator(3f)).start()
+    }
+
+    // f = 0 (closed, near-black) .. 1 (open, see-through glass)
+    private fun paint(height: Int, f: Float) {
+        val r = min(height / 2f, dp(34).toFloat())
+        rim.cornerRadius = r
+        fill.cornerRadius = max(0f, r - dp(1))
+        gloss.cornerRadius = fill.cornerRadius
+        val a = (250 - 110 * f).toInt()
+        fill.setColors(intArrayOf(Color.argb(a, 46, 46, 54), Color.argb(a, 10, 10, 14)))
+        gloss.alpha = (255 * f).toInt()
+    }
+
+    private fun build() {
+        rim = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xB0FFFFFF.toInt(), 0x10FFFFFF, 0x55FFFFFF))
+        fill = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xFA2E2E36.toInt(), 0xFA0A0A0E.toInt()))
+        gloss = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x30FFFFFF, 0x00FFFFFF))
+        val bgL = LayerDrawable(arrayOf(rim, fill, gloss))
+        for (i in 1..2) bgL.setLayerInset(i, dp(1), dp(1), dp(1), dp(1))
+        paint(dp(36), 0f)
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+            background = bgL
+            setOnLongClickListener { orbOverlay.toggle(); true }
+            setOnClickListener {
+                if (dragged) return@setOnClickListener
+                when (mode) { 0, 1 -> setMode(2); 2 -> setMode(0) }
+            }
+            setOnTouchListener { _, e ->
+                when (e.action) {
+                    MotionEvent.ACTION_DOWN -> { downY = e.rawY; dragged = false; squish(true) }
+                    MotionEvent.ACTION_MOVE ->
+                        if (mode < 2 && !dragged && e.rawY - downY > dp(14)) { dragged = true; setMode(2) }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> squish(false)
+                }
+                false
+            }
+        }
+        info = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 14f; gravity = Gravity.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = 2; ellipsize = TextUtils.TruncateAt.END
+        }
+        playBtn = iconBtn(android.R.drawable.ic_media_play, Color.BLACK, 56, disc(true)) {
+            val c = ctl()
+            if (c?.playbackState?.state == PlaybackState.STATE_PLAYING) c.transportControls.pause()
+            else c?.transportControls?.play()
+        }
+        controls = LinearLayout(this).apply {
+            gravity = Gravity.CENTER; visibility = View.GONE; alpha = 0f
+            addView(iconBtn(android.R.drawable.ic_media_previous, Color.WHITE, 48, disc(false)) { ctl()?.transportControls?.skipToPrevious() })
+            addView(playBtn)
+            addView(iconBtn(android.R.drawable.ic_media_next, Color.WHITE, 48, disc(false)) { ctl()?.transportControls?.skipToNext() })
+        }
+        torchBtn = tog(IconKind.TORCH) { camId?.let { try { cm.setTorchMode(it, !torch) } catch (e: Exception) {} } }
+        ringBtn = tog(IconKind.BELL) {
+            try {
+                am.ringerMode = if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL)
+                    AudioManager.RINGER_MODE_VIBRATE else AudioManager.RINGER_MODE_NORMAL
+            } catch (e: Exception) {}
+        }
+        timerBtn = tog(IconKind.TIMER) {
+            timerStep = (timerStep + 1) % 4
+            timerEnd = if (timerStep == 0) 0L else System.currentTimeMillis() + listOf(0, 1, 5, 10)[timerStep] * 60000L
+        }
+        toggles = LinearLayout(this).apply {
+            gravity = Gravity.CENTER; visibility = View.GONE; alpha = 0f
+            addView(torchBtn); addView(ringBtn)
+            addView(tog(IconKind.WIFI) {
+                openSettings(Intent(if (Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_INTERNET_CONNECTIVITY
+                    else Settings.ACTION_WIFI_SETTINGS))
+            })
+            addView(tog(IconKind.BLUETOOTH) { openSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) })
+            addView(timerBtn)
+            addView(tog(IconKind.ORB) { orbOverlay.toggle() })
+        }
+        vol = SeekBar(this).apply {
+            max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            progress = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val tr = GradientDrawable().apply { cornerRadius = dp(3).toFloat(); setSize(0, dp(6)); setColor(0x30FFFFFF) }
+            val pg = ClipDrawable(GradientDrawable().apply { cornerRadius = dp(3).toFloat(); setSize(0, dp(6)); setColor(Color.WHITE) },
+                Gravity.START, ClipDrawable.HORIZONTAL)
+            progressDrawable = LayerDrawable(arrayOf(tr, pg)).apply { setId(0, android.R.id.background); setId(1, android.R.id.progress) }
+            thumb = GradientDrawable().apply { shape = GradientDrawable.OVAL; setSize(dp(16), dp(16)); setColor(Color.WHITE) }
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) {
+                    if (user) am.setStreamVolume(AudioManager.STREAM_MUSIC, p, 0)
+                }
+                override fun onStartTrackingTouch(s: SeekBar) { seeking = true; h.removeCallbacks(auto) }
+                override fun onStopTrackingTouch(s: SeekBar) { seeking = false; poke(6000) }
+            })
+        }
+        volRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER; visibility = View.GONE; alpha = 0f
+            addView(TextView(this@IslandService).apply { text = "🔈"; textSize = 16f })
+            addView(vol, LinearLayout.LayoutParams(dp(230), LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        callRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER; visibility = View.GONE; alpha = 0f
+            addView(iconBtn(android.R.drawable.ic_menu_call, Color.WHITE, 60,
+                GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(red) }) {
+                try { callDecline?.send() } catch (e: Exception) {}
+                endCall()
+            }.apply { rotation = 135f })
+            addView(iconBtn(android.R.drawable.ic_menu_call, Color.WHITE, 60,
+                GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(green) }) {
+                try { callAnswer?.send() } catch (e: Exception) {}
+                endCall()
+            })
+        }
+        val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+        root.addView(info)
+        root.addView(controls, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(8) })
+        root.addView(toggles, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(10) })
+        root.addView(volRow, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(8); bottomMargin = dp(6) })
+        root.addView(callRow, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = dp(10) })
+
+        hit = View(this).apply {
+            setOnTouchListener { _, e ->
+                when (e.action) {
+                    MotionEvent.ACTION_DOWN -> { downY = e.rawY; dragged = false; squish(true) }
+                    MotionEvent.ACTION_MOVE ->
+                        if (!dragged && e.rawY - downY > dp(14)) { dragged = true; squish(false); if (mode < 2) setMode(2) }
+                    MotionEvent.ACTION_UP -> { squish(false); if (!dragged && mode < 2) setMode(2) }
+                    MotionEvent.ACTION_CANCEL -> squish(false)
+                }
+                true
+            }
+        }
+        val fl = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        hlp = WindowManager.LayoutParams(dp(190), dp(56), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, fl, PixelFormat.TRANSLUCENT)
+            .apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = 0 }
+        wm.addView(hit, hlp)
+
+        lp = WindowManager.LayoutParams(dp(126), dp(36), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, fl, PixelFormat.TRANSLUCENT)
+            .apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = dp(10) }
+        if (Build.VERSION.SDK_INT >= 31) {
+            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            lp.blurBehindRadius = dp(50)
+        }
+        wm.addView(root, lp)
+    }
+
+    private fun spring(t: Float, damping: Float, freq: Float): Float =
+        1f - exp(-damping * t) * cos(freq * t)
+
+    private fun animateTo(w: Int, hh: Int) {
         anim?.cancel()
-        val a = ValueAnimator.ofFloat(progress, 0f)
-        a.duration = 450L
-        a.interpolator = AccelerateDecelerateInterpolator()
-        a.addUpdateListener { update(it.animatedValue as Float) }
-        a.addListener(object : AnimatorListenerAdapter() {
-            override fun onAnimationEnd(animation: Animator) {
-                finish()
+        val w0 = lp.width; val h0 = lp.height
+        anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 600
+            addUpdateListener {
+                val t = it.animatedValue as Float
+                lp.width = max(dp(20), (w0 + (w - w0) * spring(t, 6f, (2.5 * PI).toFloat())).toInt())
+                lp.height = max(dp(20), (h0 + (hh - h0) * spring(t, 7f, (2.1 * PI).toFloat())).toInt())
+                paint(lp.height, ((lp.height - dp(36)).toFloat() / dp(210)).coerceIn(0f, 1f))
+                try { wm.updateViewLayout(root, lp) } catch (e: Exception) {}
             }
-        })
-        anim = a
-        a.start()
-    }
-
-    private fun update(e: Float) {
-        progress = e
-        val lp = params ?: return
-        val b = box ?: return
-        val target = dp(320)
-        lp.width = max(dp(20), (startW + (target - startW) * e).toInt())
-        lp.height = max(dp(20), (startH + (target - startH) * e).toInt())
-        lp.y = dp(10) + (dp(110) * e).toInt()
-        val fade = ((e - 0.35f) / 0.65f).coerceIn(0f, 1f)
-        pillShape?.cornerRadius = min(lp.width, lp.height) / 2f
-        pillShape?.setAlpha((255 * (1f - fade)).toInt())
-        glowShape?.setGradientRadius(max(dp(10), min(lp.width, lp.height) / 2).toFloat())
-        glow?.alpha = fade
-        orb?.alpha = fade
-        orb?.scaleX = 0.6f + 0.4f * fade
-        orb?.scaleY = 0.6f + 0.4f * fade
-        panel?.alpha = fade
-        try {
-            wm.updateViewLayout(b, lp)
-        } catch (ex: Exception) {
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: Animator) {
+                    if (anim === a) {
+                        lp.width = w; lp.height = hh
+                        try { wm.updateViewLayout(root, lp) } catch (e: Exception) {}
+                    }
+                }
+            })
+            start()
         }
     }
 
-    private fun finish() {
-        try {
-            pill().alpha = 1f
-        } catch (ex: Exception) {
+    private fun want(v: View) = if (v === callRow) mode == 3 else mode == 2
+
+    private fun pop(g: LinearLayout) {
+        for (i in 0 until g.childCount) g.getChildAt(i).apply {
+            scaleX = 0.5f; scaleY = 0.5f
+            animate().scaleX(1f).scaleY(1f).setStartDelay(140L + i * 55L).setDuration(380)
+                .setInterpolator(OvershootInterpolator(2.5f)).start()
         }
-        panel?.let {
-            try {
-                wm.removeView(it)
-            } catch (ex: Exception) {
+    }
+
+    private fun sync(v: LinearLayout) {
+        if (want(v)) {
+            if (v.visibility != View.VISIBLE) { v.alpha = 0f; v.visibility = View.VISIBLE; pop(v) }
+            v.animate().alpha(1f).setStartDelay(150).setDuration(250).start()
+        } else if (v.visibility == View.VISIBLE) {
+            v.animate().alpha(0f).setStartDelay(0).setDuration(120)
+                .withEndAction { if (!want(v)) v.visibility = View.GONE }.start()
+        }
+    }
+
+    private val auto = Runnable { setMode(0) }
+    private fun poke(ms: Long) { h.removeCallbacks(auto); h.postDelayed(auto, ms) }
+
+    private fun setMode(m: Int) {
+        mode = m
+        h.removeCallbacks(auto)
+        hlp.flags = if (m < 2) hlp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        else hlp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        try { wm.updateViewLayout(hit, hlp) } catch (e: Exception) {}
+        when (m) {
+            0 -> animateTo(dp(126), dp(36))
+            1 -> animateTo(dp(290), dp(64))
+            2 -> { animateTo(dp(340), dp(246)); poke(6000) }
+            else -> animateTo(dp(340), dp(150))
+        }
+        sync(controls); sync(toggles); sync(volRow); sync(callRow)
+    }
+
+    private fun peek(msg: String, ms: Long) {
+        notifMsg = msg; notifUntil = System.currentTimeMillis() + ms
+        if (mode == 0 || mode == 1) { setMode(1); poke(ms + 400) } else if (mode == 2) poke(6000)
+    }
+
+    fun showNotif(msg: String) = peek(msg, 4000)
+
+    fun showCall(name: String, answer: PendingIntent?, decline: PendingIntent?) {
+        callText = "📞 $name\nIncoming call"; callAnswer = answer; callDecline = decline
+        setMode(3); poke(45000)
+    }
+
+    fun endCall() {
+        callText = ""
+        if (mode == 3) setMode(0)
+    }
+
+    private fun fmt(s: Long) = "%d:%02d".format(s / 60, s % 60)
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            if (timerEnd != 0L && now >= timerEnd) {
+                timerEnd = 0; timerStep = 0
+                getSystemService(Vibrator::class.java)
+                    .vibrate(VibrationEffect.createOneShot(500, VibrationEffect.DEFAULT_AMPLITUDE))
+                peek("Timer done ⏰", 4000)
             }
-        }
-        box?.let {
-            try {
-                wm.removeView(it)
-            } catch (ex: Exception) {
+            val c = ctl()
+            val playing = c?.playbackState?.state == PlaybackState.STATE_PLAYING
+            playBtn.setImageResource(if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
+            if (!seeking) vol.progress = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            tint(torchBtn, torch)
+            tint(timerBtn, timerEnd != 0L)
+            val wantRing = if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL) IconKind.BELL else IconKind.VIBRATE
+            if (wantRing != ringKind) {
+                ringKind = wantRing
+                ringBtn.setImageDrawable(IconDrawable(wantRing))
             }
+            val t = if (timerEnd != 0L) fmt((timerEnd - now) / 1000) else ""
+            val key = when { mode == 3 -> 0; now < notifUntil -> 1; mode == 2 -> 2; else -> 3 }
+            val text = when (key) {
+                0 -> callText
+                1 -> notifMsg
+                2 -> (c?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Nothing playing") +
+                    "  ·  🔋${battery()}%" + if (t.isNotEmpty()) "  ·  ⏱ $t" else ""
+                else -> t
+            }
+            info.setTextColor(if (key == 3 && t.isNotEmpty()) orange else Color.WHITE)
+            if (key != lastKey) {
+                lastKey = key
+                info.alpha = 0f; info.text = text
+                info.animate().alpha(1f).setDuration(200).start()
+            } else info.text = text
+            h.postDelayed(this, 500)
         }
-        box = null
-        orb = null
-        glow = null
-        panel = null
-        pillShape = null
-        glowShape = null
-        params = null
-        closing = false
-        progress = 0f
     }
 }
