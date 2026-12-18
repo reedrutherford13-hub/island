@@ -27,7 +27,7 @@ data class Reply(val say: String, val action: String, val target: String, val ra
 
 // talks to Groq. Swap MODEL or the address to change the brain later.
 object Brain {
-    private const val MODEL = "llama-3.1-8b-instant"
+    private const val MODEL = "openai/gpt-oss-20b"
     private const val CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
     private const val SYSTEM = """You are Jarvis, a loyal personal AI assistant living on your owner's phone. Always address your owner as "sir". Speak in one or two short sentences, in plain words, with no markdown and no emojis, because your words are read aloud. You only serve your owner. You can control the phone with one action per reply. Reply with JSON only, in this exact shape: {"say": "what you say out loud", "action": "none", "target": ""}. Allowed actions: "none", "open_app" (put the app name in target), "flashlight_on", "flashlight_off", "volume_up", "volume_down". Use an action only when sir clearly asks for it. If you are unsure, use "none" and ask a short question."""
 
@@ -43,7 +43,8 @@ object Brain {
             body.put("model", MODEL)
             body.put("messages", msgs)
             body.put("temperature", 0.6)
-            body.put("max_tokens", 220)
+            body.put("max_tokens", 900)
+            body.put("reasoning_effort", "low")
             body.put("response_format", JSONObject().put("type", "json_object"))
 
             val conn = URL(CHAT_URL).openConnection() as HttpURLConnection
@@ -104,8 +105,9 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
                 val t = tts
                 if (t != null) {
                     t.language = Locale.US
-                    t.setPitch(0.8f)
-                    t.setSpeechRate(0.95f)
+                    pickVoice(t)
+                    t.setPitch(0.9f)
+                    t.setSpeechRate(1.0f)
                     t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
                             main.post {
@@ -152,6 +154,23 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
         speaking = true
         onState(OrbState.SPEAKING)
         t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sir")
+    }
+
+    // picks the best-sounding male English voice the phone has
+    private fun pickVoice(t: TextToSpeech) {
+        try {
+            val all = t.voices
+            if (all == null) return
+            val maleCodes = listOf("-iom-", "-iol-", "-tpd-", "-rjs-")
+            val en = all.filter { it.locale.language == "en" && !it.features.contains("notInstalled") }
+            var best = en.filter { v -> maleCodes.any { v.name.contains(it) } }.maxByOrNull { it.quality }
+            if (best == null) {
+                best = en.filter { it.name.contains("male", true) && !it.name.contains("female", true) }
+                    .maxByOrNull { it.quality }
+            }
+            if (best != null) t.voice = best
+        } catch (e: Exception) {
+        }
     }
 
     private fun finishedSpeaking() {
