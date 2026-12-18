@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -35,12 +36,14 @@ class WakeService : Service() {
     private var startedAt = 0L
     private var resumeAt = 0L
     private var fails = 0
+    private var muted = false
     private val names = listOf("jarvis", "jarvas", "jervis", "jarvus", "gervas")
 
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
         goForeground()
+        mute(false)
         if (!WakeBus.running) {
             WakeBus.running = true
             h.post(loop)
@@ -52,6 +55,7 @@ class WakeService : Service() {
         WakeBus.running = false
         h.removeCallbacksAndMessages(null)
         killRec()
+        mute(false)
         super.onDestroy()
     }
 
@@ -62,12 +66,43 @@ class WakeService : Service() {
             val busy = WakeBus.orbActive || now < WakeBus.holdUntil
             if (busy) {
                 killRec()
-            } else if (listening && now - startedAt > 15000L) {
-                killRec()
-            } else if (!listening && now >= resumeAt) {
-                startRec()
+                mute(false)
+            } else {
+                if (muted && isMusicPlaying()) mute(false)
+                if (listening && now - startedAt > 15000L) {
+                    killRec()
+                } else if (!listening && now >= resumeAt) {
+                    mute(true)
+                    startRec()
+                }
             }
-            h.postDelayed(this, 700)
+            h.postDelayed(this, 300)
+        }
+    }
+
+    private fun isMusicPlaying(): Boolean {
+        return try {
+            (getSystemService(AUDIO_SERVICE) as AudioManager).isMusicActive
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    // hides the little start-up beep of the speech recognizer while it listens for the name
+    private fun mute(on: Boolean) {
+        if (on == muted) return
+        if (on && isMusicPlaying()) return
+        muted = on
+        try {
+            val am = getSystemService(AUDIO_SERVICE) as AudioManager
+            val dir = if (on) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
+            for (st in intArrayOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM)) {
+                try {
+                    am.adjustStreamVolume(st, dir, 0)
+                } catch (e: Exception) {
+                }
+            }
+        } catch (e: Exception) {
         }
     }
 
@@ -118,22 +153,28 @@ class WakeService : Service() {
         rec = r
         listening = true
         startedAt = System.currentTimeMillis()
+        var done = false
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
-            override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
 
+            override fun onPartialResults(partialResults: Bundle?) {}
+
             override fun onError(error: Int) {
+                if (done) return
+                done = true
                 // 6 = heard nothing, 7 = no match. Those are normal.
                 val bad = error != 6 && error != 7
                 finish(r, bad)
             }
 
             override fun onResults(results: Bundle?) {
+                if (done) return
+                done = true
                 val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 finish(r, false)
                 if (list != null) heard(list)
@@ -143,6 +184,8 @@ class WakeService : Service() {
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
         i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+        i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+        i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         r.startListening(i)
     }
 
@@ -152,7 +195,7 @@ class WakeService : Service() {
             resumeAt = System.currentTimeMillis() + minOf(fails, 6) * 1000L
         } else {
             fails = 0
-            resumeAt = System.currentTimeMillis() + 300L
+            resumeAt = System.currentTimeMillis() + 100L
         }
         h.post {
             if (rec === r) {
@@ -195,6 +238,7 @@ class WakeService : Service() {
             resumeAt = System.currentTimeMillis() + 5000L
             return
         }
+        mute(false)
         WakeBus.pendingCommand = cmd
         WakeBus.holdUntil = System.currentTimeMillis() + 20000L
         svc.orbOverlay.show(true)
