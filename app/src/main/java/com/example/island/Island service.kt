@@ -21,6 +21,7 @@ import kotlin.math.*
 
 class IslandService : Service() {
     companion object { var instance: IslandService? = null }
+    private val orbOverlay by lazy { OrbOverlay(this) { root } }
 
     private val orange = Color.parseColor("#FF9F0A")
     private val red = Color.parseColor("#FF453A")
@@ -187,6 +188,7 @@ class IslandService : Service() {
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(4), dp(16), dp(4))
             background = bgL
+            setOnLongClickListener { orbOverlay.toggle(); true }
             setOnClickListener {
                 if (dragged) return@setOnClickListener
                 when (mode) { 0, 1 -> setMode(2); 2 -> setMode(0) }
