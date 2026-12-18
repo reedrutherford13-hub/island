@@ -2,22 +2,43 @@ package com.example.island
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.text.InputType
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONArray
 
 class OrbActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var wakeBtn: Button
+
+    private fun button(label: String, onClick: () -> Unit): Button {
+        val b = Button(this)
+        b.text = label
+        b.setOnClickListener { onClick() }
+        return b
+    }
+
+    private fun open(i: Intent) {
+        try {
+            startActivity(i)
+        } catch (e: Exception) {
+            Toast.makeText(this, "I couldn't open that screen.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun ok(p: String): Boolean = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,7 +60,8 @@ class OrbActivity : Activity() {
         title.textSize = 20f
 
         val help = TextView(this)
-        help.text = "1. Paste your Groq key and tap Save key.\n2. Tap Allow microphone.\n3. Tap Allow contacts and calls.\n4. Open the other Island icon and tap Start island.\n5. Tap Wake word, then say Jarvis, or long press the pill."
+        help.text = "Go down the buttons from the top. Tap each one once. The list at the bottom shows what is done. " +
+            "Screen control needs one extra step: tap Open app info, tap the three dots at the top right, and tap Allow restricted settings if you see it."
         help.setTextColor(0xCCFFFFFF.toInt())
         help.textSize = 13f
         help.setPadding(0, pad / 2, 0, pad / 2)
@@ -50,9 +72,7 @@ class OrbActivity : Activity() {
         keyBox.setTextColor(Color.WHITE)
         keyBox.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
 
-        val save = Button(this)
-        save.text = "Save key"
-        save.setOnClickListener {
+        val save = button("Save key") {
             val k = keyBox.text.toString().trim()
             if (k.isEmpty()) {
                 status.text = "Paste the key first."
@@ -63,38 +83,52 @@ class OrbActivity : Activity() {
             }
         }
 
-        val mic = Button(this)
-        mic.text = "Allow microphone"
-        mic.setOnClickListener {
+        val mic = button("Allow microphone") {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
         }
 
-        val contacts = Button(this)
-        contacts.text = "Allow contacts and calls"
-        contacts.setOnClickListener {
+        val contacts = button("Allow contacts, calls and texts") {
             requestPermissions(
-                arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE),
+                arrayOf(
+                    Manifest.permission.READ_CONTACTS,
+                    Manifest.permission.CALL_PHONE,
+                    Manifest.permission.SEND_SMS,
+                    Manifest.permission.READ_SMS,
+                    Manifest.permission.READ_CALENDAR
+                ),
                 2
             )
         }
 
-        wakeBtn = Button(this)
-        wakeBtn.setOnClickListener {
+        val appInfo = button("Open app info (for restricted settings)") {
+            open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
+        }
+
+        val access = button("Open accessibility settings (screen control)") {
+            open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+
+        val bright = button("Allow brightness") {
+            open(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + packageName)))
+        }
+
+        val dnd = button("Allow Do Not Disturb") {
+            open(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+        }
+
+        wakeBtn = button("") {
             if (WakeBus.running) {
                 stopService(Intent(this, WakeService::class.java))
                 WakeBus.running = false
-            } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            } else if (!ok(Manifest.permission.RECORD_AUDIO)) {
                 status.text = "Allow the microphone first."
-                return@setOnClickListener
             } else {
                 startForegroundService(Intent(this, WakeService::class.java))
             }
             wakeBtn.postDelayed({ refresh() }, 400)
         }
 
-        val test = Button(this)
-        test.text = "Test brain"
-        test.setOnClickListener {
+        val test = button("Test brain") {
             val k = prefs.getString("groq_key", "") ?: ""
             if (k.isBlank()) {
                 status.text = "Save your key first."
@@ -107,9 +141,7 @@ class OrbActivity : Activity() {
             }
         }
 
-        val forget = Button(this)
-        forget.text = "Clear what Jarvis remembers"
-        forget.setOnClickListener {
+        val forget = button("Clear what Jarvis remembers") {
             prefs.edit().remove("notes").apply()
             status.text = "Memory cleared."
         }
@@ -128,6 +160,10 @@ class OrbActivity : Activity() {
         panel.addView(save)
         panel.addView(mic)
         panel.addView(contacts)
+        panel.addView(appInfo)
+        panel.addView(access)
+        panel.addView(bright)
+        panel.addView(dnd)
         panel.addView(wakeBtn)
         panel.addView(test)
         panel.addView(forget)
@@ -139,8 +175,8 @@ class OrbActivity : Activity() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Color.BLACK)
-        root.addView(orb, LinearLayout.LayoutParams(-1, 0, 0.8f))
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1.2f))
+        root.addView(orb, LinearLayout.LayoutParams(-1, 0, 0.7f))
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1.3f))
         setContentView(root)
     }
 
@@ -149,18 +185,31 @@ class OrbActivity : Activity() {
         refresh()
     }
 
+    private fun mark(good: Boolean, name: String): String =
+        if (good) name + " \u2713" else name + " (not yet)"
+
     private fun refresh() {
         val prefs = getSharedPreferences("orb", Context.MODE_PRIVATE)
         val hasKey = (prefs.getString("groq_key", "") ?: "").isNotBlank()
-        val hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val hasContacts = checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
-        val hasCalls = checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
-        val keyLine = if (hasKey) "Key saved \u2713" else "Key missing"
-        val micLine = if (hasMic) "Microphone allowed \u2713" else "Microphone not allowed yet"
-        val conLine = if (hasContacts && hasCalls) "Contacts and calls allowed \u2713" else "Contacts and calls not allowed yet"
-        val isleLine = if (IslandService.instance != null) "Island running \u2713" else "Island not running (open the other Island icon, tap Start island)"
-        val wakeLine = if (WakeBus.running) "Wake word on \u2713 say Jarvis" else "Wake word off"
-        status.text = keyLine + "\n" + micLine + "\n" + conLine + "\n" + isleLine + "\n" + wakeLine
+        val calls = ok(Manifest.permission.READ_CONTACTS) && ok(Manifest.permission.CALL_PHONE)
+        val texts = ok(Manifest.permission.SEND_SMS) && ok(Manifest.permission.READ_SMS)
+        var dndOk = false
+        try {
+            dndOk = getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted
+        } catch (e: Exception) {
+        }
+        val lines = ArrayList<String>()
+        lines.add(mark(hasKey, "Key saved"))
+        lines.add(mark(ok(Manifest.permission.RECORD_AUDIO), "Microphone"))
+        lines.add(mark(calls, "Contacts and calls"))
+        lines.add(mark(texts, "Texts"))
+        lines.add(mark(ok(Manifest.permission.READ_CALENDAR), "Calendar"))
+        lines.add(mark(JarvisAccess.instance != null, "Screen control"))
+        lines.add(mark(Settings.System.canWrite(this), "Brightness"))
+        lines.add(mark(dndOk, "Do Not Disturb"))
+        lines.add(mark(IslandService.instance != null, "Island running (start it from the other Island icon)"))
+        lines.add(mark(WakeBus.running, "Wake word"))
+        status.text = lines.joinToString("\n")
         wakeBtn.text = if (WakeBus.running) "Wake word: ON (tap to turn off)" else "Wake word: OFF (tap to turn on)"
     }
 }
