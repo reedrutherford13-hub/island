@@ -4,8 +4,15 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
@@ -13,9 +20,116 @@ import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.max
 import kotlin.math.min
+
+enum class IconKind { TORCH, BELL, VIBRATE, WIFI, BLUETOOTH, TIMER, ORB }
+
+// simple line icons drawn on a 24 by 24 grid
+class IconDrawable(private val kind: IconKind, private var color: Int = Color.WHITE) : Drawable() {
+    private var alphaValue = 255
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = 2f
+    }
+
+    fun recolor(c: Int) {
+        color = c
+        invalidateSelf()
+    }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        val s = min(b.width(), b.height()).toFloat()
+        if (s <= 0f) return
+        canvas.save()
+        canvas.translate(b.left + (b.width() - s) / 2f, b.top + (b.height() - s) / 2f)
+        canvas.scale(s / 24f, s / 24f)
+        p.color = color
+        p.alpha = alphaValue * Color.alpha(color) / 255
+        when (kind) {
+            IconKind.TORCH -> {
+                val head = Path()
+                head.moveTo(8f, 2.5f)
+                head.lineTo(16f, 2.5f)
+                head.lineTo(14.5f, 8f)
+                head.lineTo(9.5f, 8f)
+                head.close()
+                canvas.drawPath(head, p)
+                canvas.drawRoundRect(RectF(9.5f, 8f, 14.5f, 21.5f), 2f, 2f, p)
+                canvas.drawLine(12f, 12f, 12f, 15f, p)
+            }
+            IconKind.BELL -> {
+                val bell = Path()
+                bell.moveTo(6f, 17f)
+                bell.lineTo(6f, 11f)
+                bell.cubicTo(6f, 7.7f, 8.7f, 5f, 12f, 5f)
+                bell.cubicTo(15.3f, 5f, 18f, 7.7f, 18f, 11f)
+                bell.lineTo(18f, 17f)
+                bell.lineTo(20f, 19f)
+                bell.lineTo(4f, 19f)
+                bell.close()
+                canvas.drawPath(bell, p)
+                canvas.drawLine(12f, 2.5f, 12f, 5f, p)
+                canvas.drawLine(10f, 21.8f, 14f, 21.8f, p)
+            }
+            IconKind.VIBRATE -> {
+                canvas.drawRoundRect(RectF(8f, 4f, 16f, 20f), 2.5f, 2.5f, p)
+                canvas.drawLine(4.5f, 9f, 4.5f, 15f, p)
+                canvas.drawLine(19.5f, 9f, 19.5f, 15f, p)
+                canvas.drawLine(2f, 10.5f, 2f, 13.5f, p)
+                canvas.drawLine(22f, 10.5f, 22f, 13.5f, p)
+            }
+            IconKind.WIFI -> {
+                val cx = 12f
+                val cy = 19.5f
+                for (r in floatArrayOf(14f, 9.5f, 5f)) {
+                    canvas.drawArc(RectF(cx - r, cy - r, cx + r, cy + r), 225f, 90f, false, p)
+                }
+                canvas.drawPoint(cx, cy, p)
+            }
+            IconKind.BLUETOOTH -> {
+                val bt = Path()
+                bt.moveTo(6.5f, 7.5f)
+                bt.lineTo(17.5f, 16.5f)
+                bt.lineTo(12f, 21f)
+                bt.lineTo(12f, 3f)
+                bt.lineTo(17.5f, 7.5f)
+                bt.lineTo(6.5f, 16.5f)
+                canvas.drawPath(bt, p)
+            }
+            IconKind.TIMER -> {
+                canvas.drawCircle(12f, 13.5f, 8f, p)
+                canvas.drawLine(12f, 13.5f, 12f, 9f, p)
+                canvas.drawLine(9.5f, 2.5f, 14.5f, 2.5f, p)
+            }
+            IconKind.ORB -> {
+                canvas.drawCircle(12f, 12f, 8.5f, p)
+                canvas.drawCircle(12f, 12f, 3.5f, p)
+            }
+        }
+        canvas.restore()
+    }
+
+    override fun setAlpha(alpha: Int) {
+        alphaValue = alpha
+        invalidateSelf()
+    }
+
+    override fun setColorFilter(cf: ColorFilter?) {
+        p.colorFilter = cf
+        invalidateSelf()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
 
 class OrbOverlay(private val context: Context, private val pill: () -> View) {
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -24,6 +138,7 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
     private var box: FrameLayout? = null
     private var orb: OrbView? = null
     private var glow: View? = null
+    private var panel: LinearLayout? = null
     private var pillShape: GradientDrawable? = null
     private var glowShape: GradientDrawable? = null
     private var params: WindowManager.LayoutParams? = null
@@ -38,6 +153,66 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
         } catch (ex: Exception) {
         }
+    }
+
+    private fun applyHue(v: OrbView, shift: Int) {
+        v.colorA = Color.HSVToColor(floatArrayOf((215f + shift) % 360f, 0.85f, 1f))
+        v.colorB = Color.HSVToColor(floatArrayOf((270f + shift) % 360f, 0.7f, 1f))
+    }
+
+    private fun label(t: String): TextView {
+        val tv = TextView(context)
+        tv.text = t
+        tv.setTextColor(Color.WHITE)
+        tv.textSize = 13f
+        tv.setPadding(0, dp(8), 0, 0)
+        return tv
+    }
+
+    private fun buildPanel(v: OrbView, prefs: SharedPreferences): LinearLayout {
+        val col = LinearLayout(context)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(22), dp(14), dp(22), dp(14))
+        val bg = GradientDrawable()
+        bg.setColor(0x99000000.toInt())
+        bg.cornerRadius = dp(22).toFloat()
+        bg.setStroke(dp(1), 0x22FFFFFF)
+        col.background = bg
+
+        val hint = TextView(context)
+        hint.text = "Tap the orb to change its mood. Hold it to close."
+        hint.setTextColor(0xCCFFFFFF.toInt())
+        hint.textSize = 12f
+        col.addView(hint)
+
+        col.addView(label("Size"))
+        val sizeBar = SeekBar(context)
+        sizeBar.max = 100
+        sizeBar.progress = ((v.orbScale - 0.3f) / 0.9f * 100f).toInt().coerceIn(0, 100)
+        sizeBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                v.orbScale = 0.3f + p / 100f * 0.9f
+                prefs.edit().putFloat("size", v.orbScale).apply()
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        col.addView(sizeBar)
+
+        col.addView(label("Color"))
+        val hueBar = SeekBar(context)
+        hueBar.max = 360
+        hueBar.progress = prefs.getInt("hue", 0).coerceIn(0, 360)
+        hueBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                applyHue(v, p)
+                prefs.edit().putInt("hue", p).apply()
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        col.addView(hueBar)
+        return col
     }
 
     fun toggle() {
@@ -59,12 +234,10 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
         startH = max(p.height, dp(20))
 
         val prefs = context.getSharedPreferences("orb", Context.MODE_PRIVATE)
-        val shift = prefs.getInt("hue", 0)
 
         val v = OrbView(context)
-        v.orbScale = prefs.getFloat("size", 1f)
-        v.colorA = Color.HSVToColor(floatArrayOf((215f + shift) % 360f, 0.85f, 1f))
-        v.colorB = Color.HSVToColor(floatArrayOf((270f + shift) % 360f, 0.7f, 1f))
+        v.orbScale = prefs.getFloat("size", 1f).coerceIn(0.3f, 1.2f)
+        applyHue(v, prefs.getInt("hue", 0))
         v.alpha = 0f
         v.setOnClickListener {
             v.state = OrbState.values()[(v.state.ordinal + 1) % 3]
@@ -118,6 +291,26 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
         progress = 0f
         p.alpha = 0f
 
+        // sliders window at the bottom of the screen
+        try {
+            val pn = buildPanel(v, prefs)
+            pn.alpha = 0f
+            val panelFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+            val pl = WindowManager.LayoutParams(
+                dp(300), WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                panelFlags, PixelFormat.TRANSLUCENT
+            )
+            pl.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            pl.y = dp(48)
+            wm.addView(pn, pl)
+            panel = pn
+        } catch (ex: Exception) {
+            toast("Sliders failed: " + ex.message)
+        }
+
         anim?.cancel()
         val a = ValueAnimator.ofFloat(0f, 1f)
         a.duration = 750L
@@ -160,6 +353,7 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
         orb?.alpha = fade
         orb?.scaleX = 0.6f + 0.4f * fade
         orb?.scaleY = 0.6f + 0.4f * fade
+        panel?.alpha = fade
         try {
             wm.updateViewLayout(b, lp)
         } catch (ex: Exception) {
@@ -171,6 +365,12 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
             pill().alpha = 1f
         } catch (ex: Exception) {
         }
+        panel?.let {
+            try {
+                wm.removeView(it)
+            } catch (ex: Exception) {
+            }
+        }
         box?.let {
             try {
                 wm.removeView(it)
@@ -180,6 +380,7 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
         box = null
         orb = null
         glow = null
+        panel = null
         pillShape = null
         glowShape = null
         params = null
