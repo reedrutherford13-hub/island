@@ -12,8 +12,11 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -27,7 +30,7 @@ import android.widget.Toast
 import kotlin.math.max
 import kotlin.math.min
 
-enum class IconKind { TORCH, BELL, VIBRATE, WIFI, BLUETOOTH, TIMER, ORB }
+enum class IconKind { TORCH, BELL, VIBRATE, WIFI, BLUETOOTH, TIMER, ORB, SLIDERS }
 
 // simple line icons drawn on a 24 by 24 grid
 class IconDrawable(private val kind: IconKind, private var color: Int = Color.WHITE) : Drawable() {
@@ -113,6 +116,17 @@ class IconDrawable(private val kind: IconKind, private var color: Int = Color.WH
                 canvas.drawCircle(12f, 12f, 8.5f, p)
                 canvas.drawCircle(12f, 12f, 3.5f, p)
             }
+            IconKind.SLIDERS -> {
+                canvas.drawLine(3f, 6f, 5.8f, 6f, p)
+                canvas.drawLine(10.2f, 6f, 21f, 6f, p)
+                canvas.drawCircle(8f, 6f, 2.2f, p)
+                canvas.drawLine(3f, 12f, 13.8f, 12f, p)
+                canvas.drawLine(18.2f, 12f, 21f, 12f, p)
+                canvas.drawCircle(16f, 12f, 2.2f, p)
+                canvas.drawLine(3f, 18f, 7.8f, 18f, p)
+                canvas.drawLine(12.2f, 18f, 21f, 18f, p)
+                canvas.drawCircle(10f, 18f, 2.2f, p)
+            }
         }
         canvas.restore()
     }
@@ -137,10 +151,8 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
 
     private var box: FrameLayout? = null
     private var orb: OrbView? = null
-    private var glow: View? = null
     private var panel: LinearLayout? = null
     private var pillShape: GradientDrawable? = null
-    private var glowShape: GradientDrawable? = null
     private var params: WindowManager.LayoutParams? = null
     private var anim: ValueAnimator? = null
     private var closing = false
@@ -163,32 +175,74 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
     private fun label(t: String): TextView {
         val tv = TextView(context)
         tv.text = t
-        tv.setTextColor(Color.WHITE)
-        tv.textSize = 13f
-        tv.setPadding(0, dp(8), 0, 0)
+        tv.setTextColor(0x99FFFFFF.toInt())
+        tv.textSize = 11f
+        tv.letterSpacing = 0.12f
+        tv.setPadding(0, dp(14), 0, dp(4))
         return tv
+    }
+
+    // slim rounded slider; a rainbow track is used for the color bar
+    private fun styledBar(maxValue: Int, current: Int, rainbow: IntArray?): SeekBar {
+        val bar = SeekBar(context)
+        bar.max = maxValue
+        bar.progress = current
+        val track = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            rainbow ?: intArrayOf(0x33FFFFFF, 0x33FFFFFF)
+        )
+        track.cornerRadius = dp(3).toFloat()
+        track.setSize(0, dp(6))
+        val fillShape = GradientDrawable()
+        fillShape.cornerRadius = dp(3).toFloat()
+        fillShape.setSize(0, dp(6))
+        fillShape.setColor(if (rainbow == null) Color.WHITE else Color.TRANSPARENT)
+        val progressPart = ClipDrawable(fillShape, Gravity.START, ClipDrawable.HORIZONTAL)
+        val layers = LayerDrawable(arrayOf<Drawable>(track, progressPart))
+        layers.setId(0, android.R.id.background)
+        layers.setId(1, android.R.id.progress)
+        bar.progressDrawable = layers
+        val knob = GradientDrawable()
+        knob.shape = GradientDrawable.OVAL
+        knob.setColor(Color.WHITE)
+        knob.setSize(dp(22), dp(22))
+        bar.thumb = knob
+        return bar
     }
 
     private fun buildPanel(v: OrbView, prefs: SharedPreferences): LinearLayout {
         val col = LinearLayout(context)
         col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(22), dp(14), dp(22), dp(14))
-        val bg = GradientDrawable()
-        bg.setColor(0x99000000.toInt())
-        bg.cornerRadius = dp(22).toFloat()
-        bg.setStroke(dp(1), 0x22FFFFFF)
+        col.setPadding(dp(22), dp(16), dp(22), dp(20))
+        val bg = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(0xF01E1E28.toInt(), 0xF00C0C12.toInt())
+        )
+        bg.cornerRadius = dp(28).toFloat()
+        bg.setStroke(dp(1), 0x26FFFFFF)
         col.background = bg
 
-        val hint = TextView(context)
-        hint.text = "Tap the orb to change its mood. Hold it to close."
-        hint.setTextColor(0xCCFFFFFF.toInt())
-        hint.textSize = 12f
-        col.addView(hint)
+        val head = LinearLayout(context)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        val title = TextView(context)
+        title.text = "Orb settings"
+        title.setTextColor(Color.WHITE)
+        title.textSize = 16f
+        title.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        head.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val done = TextView(context)
+        done.text = "Done"
+        done.setTextColor(0xFFA99BFF.toInt())
+        done.textSize = 14f
+        done.setPadding(dp(10), dp(4), 0, dp(4))
+        done.setOnClickListener { hidePanel() }
+        head.addView(done)
+        col.addView(head)
 
-        col.addView(label("Size"))
-        val sizeBar = SeekBar(context)
-        sizeBar.max = 100
-        sizeBar.progress = ((v.orbScale - 0.3f) / 0.9f * 100f).toInt().coerceIn(0, 100)
+        col.addView(label("SIZE"))
+        val sizeStart = ((v.orbScale - 0.3f) / 0.9f * 100f).toInt().coerceIn(0, 100)
+        val sizeBar = styledBar(100, sizeStart, null)
         sizeBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
                 v.orbScale = 0.3f + p / 100f * 0.9f
@@ -199,10 +253,11 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
         })
         col.addView(sizeBar)
 
-        col.addView(label("Color"))
-        val hueBar = SeekBar(context)
-        hueBar.max = 360
-        hueBar.progress = prefs.getInt("hue", 0).coerceIn(0, 360)
+        col.addView(label("COLOR"))
+        val rainbow = IntArray(7) { i ->
+            Color.HSVToColor(floatArrayOf((215f + i * 60f) % 360f, 0.85f, 1f))
+        }
+        val hueBar = styledBar(360, prefs.getInt("hue", 0).coerceIn(0, 360), rainbow)
         hueBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
                 applyHue(v, p)
@@ -217,6 +272,51 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
 
     fun toggle() {
         if (box == null) show() else hide()
+    }
+
+    fun toggleSettings() {
+        if (closing) return
+        if (box == null) show()
+        if (box == null) return
+        if (panel == null) showPanel() else hidePanel()
+    }
+
+    private fun showPanel() {
+        if (panel != null) return
+        val v = orb ?: return
+        try {
+            val prefs = context.getSharedPreferences("orb", Context.MODE_PRIVATE)
+            val pn = buildPanel(v, prefs)
+            pn.alpha = 0f
+            pn.scaleX = 0.92f
+            pn.scaleY = 0.92f
+            val panelFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+            val pl = WindowManager.LayoutParams(
+                dp(290), WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                panelFlags, PixelFormat.TRANSLUCENT
+            )
+            pl.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            pl.y = dp(452)
+            wm.addView(pn, pl)
+            panel = pn
+            pn.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).start()
+        } catch (ex: Exception) {
+            toast("Settings failed: " + ex.message)
+        }
+    }
+
+    private fun hidePanel() {
+        val pn = panel ?: return
+        panel = null
+        pn.animate().alpha(0f).setDuration(160).withEndAction {
+            try {
+                wm.removeView(pn)
+            } catch (ex: Exception) {
+            }
+        }.start()
     }
 
     fun show() {
@@ -247,24 +347,14 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
             true
         }
 
-        // solid pill look that fades out while the orb grows
+        // pill look that melts away while the orb grows, nothing is left behind it
         val ps = GradientDrawable()
         ps.setColor(0xFA0A0A0E.toInt())
         ps.setStroke(dp(1), 0x33FFFFFF)
         ps.cornerRadius = min(startW, startH) / 2f
 
-        // soft dark haze that fades in behind the dust
-        val gs = GradientDrawable()
-        gs.setGradientType(GradientDrawable.RADIAL_GRADIENT)
-        gs.setColors(intArrayOf(0xB0000000.toInt(), 0x00000000))
-        gs.setGradientRadius(dp(20).toFloat())
-        val g = View(context)
-        g.background = gs
-        g.alpha = 0f
-
         val b = FrameLayout(context)
         b.background = ps
-        b.addView(g, FrameLayout.LayoutParams(-1, -1))
         b.addView(v, FrameLayout.LayoutParams(-1, -1))
 
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -283,33 +373,11 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
 
         box = b
         orb = v
-        glow = g
         pillShape = ps
-        glowShape = gs
         params = lp
         closing = false
         progress = 0f
         p.alpha = 0f
-
-        // sliders window at the bottom of the screen
-        try {
-            val pn = buildPanel(v, prefs)
-            pn.alpha = 0f
-            val panelFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-            val pl = WindowManager.LayoutParams(
-                dp(300), WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                panelFlags, PixelFormat.TRANSLUCENT
-            )
-            pl.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            pl.y = dp(48)
-            wm.addView(pn, pl)
-            panel = pn
-        } catch (ex: Exception) {
-            toast("Sliders failed: " + ex.message)
-        }
 
         anim?.cancel()
         val a = ValueAnimator.ofFloat(0f, 1f)
@@ -323,6 +391,7 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
     fun hide() {
         if (box == null || closing) return
         closing = true
+        hidePanel()
         anim?.cancel()
         val a = ValueAnimator.ofFloat(progress, 0f)
         a.duration = 450L
@@ -348,12 +417,9 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
         val fade = ((e - 0.35f) / 0.65f).coerceIn(0f, 1f)
         pillShape?.cornerRadius = min(lp.width, lp.height) / 2f
         pillShape?.setAlpha((255 * (1f - fade)).toInt())
-        glowShape?.setGradientRadius(max(dp(10), min(lp.width, lp.height) / 2).toFloat())
-        glow?.alpha = fade
         orb?.alpha = fade
         orb?.scaleX = 0.6f + 0.4f * fade
         orb?.scaleY = 0.6f + 0.4f * fade
-        panel?.alpha = fade
         try {
             wm.updateViewLayout(b, lp)
         } catch (ex: Exception) {
@@ -371,6 +437,7 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
             } catch (ex: Exception) {
             }
         }
+        panel = null
         box?.let {
             try {
                 wm.removeView(it)
@@ -379,10 +446,7 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
         }
         box = null
         orb = null
-        glow = null
-        panel = null
         pillShape = null
-        glowShape = null
         params = null
         closing = false
         progress = 0f
