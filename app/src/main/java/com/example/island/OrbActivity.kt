@@ -108,6 +108,23 @@ class OrbActivity : Activity() {
             open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
 
+        val overlay = button("Allow display over other apps") {
+            open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
+        }
+
+        val island = button("Start the island") {
+            if (!Settings.canDrawOverlays(this)) {
+                status.text = "Tap Allow display over other apps first."
+            } else {
+                try {
+                    startForegroundService(Intent(this, IslandService::class.java))
+                } catch (e: Exception) {
+                    status.text = "Island would not start: " + e.message
+                }
+                status.postDelayed({ refresh() }, 800)
+            }
+        }
+
         val bright = button("Allow brightness") {
             open(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + packageName)))
         }
@@ -162,6 +179,8 @@ class OrbActivity : Activity() {
         panel.addView(contacts)
         panel.addView(appInfo)
         panel.addView(access)
+        panel.addView(overlay)
+        panel.addView(island)
         panel.addView(bright)
         panel.addView(dnd)
         panel.addView(wakeBtn)
@@ -207,7 +226,7 @@ class OrbActivity : Activity() {
         lines.add(mark(JarvisAccess.instance != null, "Screen control"))
         lines.add(mark(Settings.System.canWrite(this), "Brightness"))
         lines.add(mark(dndOk, "Do Not Disturb"))
-        lines.add(mark(IslandService.instance != null, "Island running (start it from the other Island icon)"))
+        lines.add(mark(IslandService.instance != null, "Island running"))
         lines.add(mark(WakeBus.running, "Wake word"))
         status.text = lines.joinToString("\n")
         wakeBtn.text = if (WakeBus.running) "Wake word: ON (tap to turn off)" else "Wake word: OFF (tap to turn on)"
