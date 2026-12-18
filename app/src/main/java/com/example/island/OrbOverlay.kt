@@ -13,6 +13,7 @@ import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
+import android.widget.Toast
 import kotlin.math.max
 import kotlin.math.min
 
@@ -30,12 +31,28 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
     private var startW = 0
     private var startH = 0
 
+    private fun toast(msg: String) {
+        try {
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        } catch (ex: Exception) {
+        }
+    }
+
     fun toggle() {
+        toast(if (box == null) "Orb: opening" else "Orb: closing")
         if (box == null) show() else hide()
     }
 
     fun show() {
         if (box != null) return
+        try {
+            open()
+        } catch (ex: Exception) {
+            toast("Orb failed: " + ex.javaClass.simpleName + " " + ex.message)
+        }
+    }
+
+    private fun open() {
         val p = pill()
         startW = max(p.width, dp(40))
         startH = max(p.height, dp(20))
@@ -77,11 +94,8 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
         lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
         lp.y = dp(10)
 
-        try {
-            wm.addView(b, lp)
-        } catch (ex: Exception) {
-            return
-        }
+        wm.addView(b, lp)
+
         box = b
         orb = v
         shape = bg
