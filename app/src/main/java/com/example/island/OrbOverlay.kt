@@ -1,443 +1,359 @@
 package com.example.island
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.content.Context
+import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
 import android.graphics.Paint
-import android.graphics.RadialGradient
-import android.graphics.Shader
-import android.os.SystemClock
-import android.view.MotionEvent
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.provider.Settings
+import android.view.Gravity
 import android.view.View
-import android.view.ViewConfiguration
-import android.view.animation.DecelerateInterpolator
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.max
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
 import kotlin.math.min
-import kotlin.math.sin
-import kotlin.random.Random
 
-enum class OrbState { IDLE, LISTENING, THINKING, SPEAKING }
+enum class IconKind { TORCH, BELL, VIBRATE, WIFI, BLUETOOTH, TIMER, ORB, SLIDERS }
 
-// Jarvis orb: a glowing core, 3D HUD rings and a cloud of dust. Drag it to look around it.
-class OrbView(context: Context) : View(context) {
-
-    var state = OrbState.IDLE
-        set(v) {
-            field = v
-            invalidate()
-        }
-
-    // look settings, all saved by the app
-    var orbScale = 1f
-    var hue = 200f
-    var glow = 1f
-    var spin = 1f
-    var ringCount = 3
-    var interactive = true
-    var mini = false
-    var dust = 140
-        set(v) {
-            field = v.coerceIn(0, 400)
-            makeDust()
-        }
-
-    // 0 to 1, how loud the voice is right now
-    var level = 0f
-        set(v) {
-            field = v.coerceIn(0f, 1f)
-        }
-
-    // 0 = hidden spark, 1 = fully open
-    var reveal = 1f
-
-    private var shownLevel = 0f
-    private var yaw = 0.4f
-    private var pitch = 0.35f
-    private var vYaw = 0f
-    private var vPitch = 0f
-    private var dragging = false
-    private var downX = 0f
-    private var downY = 0f
-    private var lastX = 0f
-    private var lastY = 0f
-    private var longFired = false
-    private var lastTime = 0L
-    private var clock = 0f
-    private var revealAnim: ValueAnimator? = null
-    private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-
-    private var px = FloatArray(0)
-    private var py = FloatArray(0)
-    private var pz = FloatArray(0)
-    private var pSpeed = FloatArray(0)
-    private var pSize = FloatArray(0)
-    private var pPhase = FloatArray(0)
-
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val line = Paint(Paint.ANTI_ALIAS_FLAG)
-
-    private val longPress = Runnable {
-        if (!dragging) {
-            longFired = true
-            performLongClick()
-        }
+// simple line icons drawn on a 24 by 24 grid (still used by the old island screen)
+class IconDrawable(private val kind: IconKind, private var color: Int = Color.WHITE) : Drawable() {
+    private var alphaValue = 255
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = 2f
     }
 
-    init {
-        line.style = Paint.Style.STROKE
-        line.strokeCap = Paint.Cap.ROUND
-        makeDust()
+    fun recolor(c: Int) {
+        color = c
+        invalidateSelf()
     }
 
-    private fun makeDust() {
-        val n = dust
-        val r = Random(7)
-        px = FloatArray(n)
-        py = FloatArray(n)
-        pz = FloatArray(n)
-        pSpeed = FloatArray(n)
-        pSize = FloatArray(n)
-        pPhase = FloatArray(n)
-        for (i in 0 until n) {
-            // random point in a thick shell around the core
-            var x: Float
-            var y: Float
-            var z: Float
-            var d: Float
-            do {
-                x = r.nextFloat() * 2f - 1f
-                y = r.nextFloat() * 2f - 1f
-                z = r.nextFloat() * 2f - 1f
-                d = x * x + y * y + z * z
-            } while (d > 1f || d < 0.01f)
-            val len = Math.sqrt(d.toDouble()).toFloat()
-            val radius = 1.25f + r.nextFloat() * 0.95f
-            px[i] = x / len * radius
-            py[i] = y / len * radius * 0.75f
-            pz[i] = z / len * radius
-            pSpeed[i] = (0.15f + r.nextFloat() * 0.5f) * (if (r.nextBoolean()) 1f else -0.6f)
-            pSize[i] = 0.6f + r.nextFloat() * 1.6f
-            pPhase[i] = r.nextFloat() * 6.28f
-        }
-    }
-
-    fun popIn() {
-        revealAnim?.cancel()
-        reveal = 0f
-        val a = ValueAnimator.ofFloat(0f, 1f)
-        a.duration = 900L
-        a.interpolator = DecelerateInterpolator(1.6f)
-        a.addUpdateListener { reveal = it.animatedValue as Float }
-        revealAnim = a
-        a.start()
-        invalidate()
-    }
-
-    fun popOut(done: () -> Unit) {
-        revealAnim?.cancel()
-        val a = ValueAnimator.ofFloat(reveal, 0f)
-        a.duration = 450L
-        a.addUpdateListener { reveal = it.animatedValue as Float }
-        a.addListener(object : AnimatorListenerAdapter() {
-            override fun onAnimationEnd(animation: Animator) {
-                done()
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        val s = min(b.width(), b.height()).toFloat()
+        if (s <= 0f) return
+        canvas.save()
+        canvas.translate(b.left + (b.width() - s) / 2f, b.top + (b.height() - s) / 2f)
+        canvas.scale(s / 24f, s / 24f)
+        p.color = color
+        p.alpha = alphaValue * Color.alpha(color) / 255
+        when (kind) {
+            IconKind.TORCH -> {
+                val head = Path()
+                head.moveTo(8f, 2.5f)
+                head.lineTo(16f, 2.5f)
+                head.lineTo(14.5f, 8f)
+                head.lineTo(9.5f, 8f)
+                head.close()
+                canvas.drawPath(head, p)
+                canvas.drawRoundRect(RectF(9.5f, 8f, 14.5f, 21.5f), 2f, 2f, p)
+                canvas.drawLine(12f, 12f, 12f, 15f, p)
             }
-        })
-        revealAnim = a
-        a.start()
-    }
-
-    private fun color(h: Float, s: Float, v: Float, alpha: Int): Int {
-        val c = Color.HSVToColor(floatArrayOf(((h % 360f) + 360f) % 360f, s.coerceIn(0f, 1f), v.coerceIn(0f, 1f)))
-        return Color.argb(alpha.coerceIn(0, 255), Color.red(c), Color.green(c), Color.blue(c))
-    }
-
-    override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (!interactive) return super.onTouchEvent(e)
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                downX = e.x
-                downY = e.y
-                lastX = e.x
-                lastY = e.y
-                dragging = false
-                longFired = false
-                vYaw = 0f
-                vPitch = 0f
-                postDelayed(longPress, 550L)
-                parent?.requestDisallowInterceptTouchEvent(true)
+            IconKind.BELL -> {
+                val bell = Path()
+                bell.moveTo(6f, 17f)
+                bell.lineTo(6f, 11f)
+                bell.cubicTo(6f, 7.7f, 8.7f, 5f, 12f, 5f)
+                bell.cubicTo(15.3f, 5f, 18f, 7.7f, 18f, 11f)
+                bell.lineTo(18f, 17f)
+                bell.lineTo(20f, 19f)
+                bell.lineTo(4f, 19f)
+                bell.close()
+                canvas.drawPath(bell, p)
+                canvas.drawLine(12f, 2.5f, 12f, 5f, p)
+                canvas.drawLine(10f, 21.8f, 14f, 21.8f, p)
             }
-            MotionEvent.ACTION_MOVE -> {
-                if (!dragging && hypot(e.x - downX, e.y - downY) > slop) {
-                    dragging = true
-                    removeCallbacks(longPress)
+            IconKind.VIBRATE -> {
+                canvas.drawRoundRect(RectF(8f, 4f, 16f, 20f), 2.5f, 2.5f, p)
+                canvas.drawLine(4.5f, 9f, 4.5f, 15f, p)
+                canvas.drawLine(19.5f, 9f, 19.5f, 15f, p)
+                canvas.drawLine(2f, 10.5f, 2f, 13.5f, p)
+                canvas.drawLine(22f, 10.5f, 22f, 13.5f, p)
+            }
+            IconKind.WIFI -> {
+                val cx = 12f
+                val cy = 19.5f
+                for (r in floatArrayOf(14f, 9.5f, 5f)) {
+                    canvas.drawArc(RectF(cx - r, cy - r, cx + r, cy + r), 225f, 90f, false, p)
                 }
-                if (dragging) {
-                    val w = max(width, 1).toFloat()
-                    val dx = (e.x - lastX) / w * 4f
-                    val dy = (e.y - lastY) / w * 4f
-                    yaw += dx
-                    pitch = (pitch + dy).coerceIn(-1.3f, 1.3f)
-                    vYaw = dx
-                    vPitch = dy
-                }
-                lastX = e.x
-                lastY = e.y
+                canvas.drawPoint(cx, cy, p)
             }
-            MotionEvent.ACTION_UP -> {
-                removeCallbacks(longPress)
-                if (!dragging && !longFired) performClick()
-                dragging = false
-                parent?.requestDisallowInterceptTouchEvent(false)
+            IconKind.BLUETOOTH -> {
+                val bt = Path()
+                bt.moveTo(6.5f, 7.5f)
+                bt.lineTo(17.5f, 16.5f)
+                bt.lineTo(12f, 21f)
+                bt.lineTo(12f, 3f)
+                bt.lineTo(17.5f, 7.5f)
+                bt.lineTo(6.5f, 16.5f)
+                canvas.drawPath(bt, p)
             }
-            MotionEvent.ACTION_CANCEL -> {
-                removeCallbacks(longPress)
-                dragging = false
+            IconKind.TIMER -> {
+                canvas.drawCircle(12f, 13.5f, 8f, p)
+                canvas.drawLine(12f, 13.5f, 12f, 9f, p)
+                canvas.drawLine(9.5f, 2.5f, 14.5f, 2.5f, p)
+            }
+            IconKind.ORB -> {
+                canvas.drawCircle(12f, 12f, 8.5f, p)
+                canvas.drawCircle(12f, 12f, 3.5f, p)
+            }
+            IconKind.SLIDERS -> {
+                canvas.drawLine(3f, 6f, 5.8f, 6f, p)
+                canvas.drawLine(10.2f, 6f, 21f, 6f, p)
+                canvas.drawCircle(8f, 6f, 2.2f, p)
+                canvas.drawLine(3f, 12f, 13.8f, 12f, p)
+                canvas.drawLine(18.2f, 12f, 21f, 12f, p)
+                canvas.drawCircle(16f, 12f, 2.2f, p)
+                canvas.drawLine(3f, 18f, 7.8f, 18f, p)
+                canvas.drawLine(12.2f, 18f, 21f, 18f, p)
+                canvas.drawCircle(10f, 18f, 2.2f, p)
             }
         }
-        return true
+        canvas.restore()
     }
 
-    override fun performClick(): Boolean {
-        return super.performClick()
+    override fun setAlpha(alpha: Int) {
+        alphaValue = alpha
+        invalidateSelf()
     }
 
-    override fun onDraw(canvas: Canvas) {
-        val now = SystemClock.uptimeMillis()
-        val dt = if (lastTime == 0L) 0.016f else ((now - lastTime) / 1000f).coerceIn(0f, 0.05f)
-        lastTime = now
-        clock += dt
+    override fun setColorFilter(cf: ColorFilter?) {
+        p.colorFilter = cf
+        invalidateSelf()
+    }
 
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
-        val cx = w / 2f
-        val cy = h / 2f
-        val t = clock
+    @Suppress("DEPRECATION")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
 
-        // smooth the voice level so it does not flicker
-        var target = level
-        if (state == OrbState.SPEAKING) target = 0.35f + 0.35f * abs(sin(t * 9f)) * abs(sin(t * 3.3f))
-        shownLevel += (target - shownLevel) * min(1f, dt * 12f)
+// loads every look setting onto an orb
+fun applyLook(v: OrbView, context: Context) {
+    val p = context.getSharedPreferences("orb", Context.MODE_PRIVATE)
+    v.orbScale = p.getFloat("size", 1f).coerceIn(0.3f, 1.2f)
+    v.hue = p.getInt("hue2", 200).toFloat()
+    v.glow = p.getFloat("glow", 1f)
+    v.spin = p.getFloat("spin", 1f)
+    v.ringCount = p.getInt("rings", 3)
+    v.dust = p.getInt("dust", 140)
+}
 
-        // spin and drift back toward a nice angle when you let go
-        if (!dragging) {
-            yaw += vYaw
-            pitch += vPitch
-            vYaw *= 0.94f
-            vPitch *= 0.9f
-            val busy = if (state == OrbState.THINKING) 3.5f else 1f
-            yaw += dt * 0.25f * spin * busy
-            pitch += (0.35f - pitch) * dt * 0.6f
+// the floating Jarvis orb that pops up over any app
+class OrbOverlay(private val context: Context, private val pill: (() -> View)? = null) {
+    private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private fun dp(v: Int) = (v * context.resources.displayMetrics.density).toInt()
+
+    private var box: LinearLayout? = null
+    private var dim: View? = null
+    private var orb: OrbView? = null
+    private var caption: TextView? = null
+    private var assistant: Assistant? = null
+    private var closing = false
+    private val clearCaption = Runnable { caption?.text = "" }
+
+    var onOpenChange: ((Boolean) -> Unit)? = null
+
+    val isOpen: Boolean
+        get() = box != null
+
+    private fun toast(msg: String) {
+        try {
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        } catch (ex: Exception) {
+        }
+    }
+
+    fun toggle() {
+        if (box == null) show(true) else hide()
+    }
+
+    // opens the look tab of the Jarvis app
+    fun toggleSettings() {
+        try {
+            val i = Intent(context, OrbActivity::class.java)
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            i.putExtra("tab", 1)
+            context.startActivity(i)
+        } catch (ex: Exception) {
+            toast("Couldn't open Jarvis settings.")
+        }
+    }
+
+    fun show(greet: Boolean = true) {
+        if (box != null) return
+        if (!Settings.canDrawOverlays(context)) {
+            toast("Jarvis needs Display over other apps. Open the Jarvis app, Setup tab.")
+            return
+        }
+        try {
+            open(greet)
+        } catch (ex: Exception) {
+            toast("Orb failed: " + ex.javaClass.simpleName + " " + ex.message)
+        }
+    }
+
+    private fun open(greet: Boolean) {
+        val prefs = context.getSharedPreferences("orb", Context.MODE_PRIVATE)
+        val a = assistant ?: Assistant(context) { s -> orb?.state = s }
+        assistant = a
+        a.onLevel = { lv -> orb?.level = lv }
+        a.onLine = { who, text -> showCaption(who, text) }
+
+        try {
+            pill?.invoke()?.alpha = 0f
+        } catch (ex: Exception) {
         }
 
-        val rv = reveal.coerceIn(0f, 1f)
-        val pop = if (rv < 1f) {
-            // spring overshoot on the way in
-            val s = 1.70158f * 1.4f
-            val x = rv - 1f
-            1f + (s + 1f) * x * x * x + s * x * x
-        } else 1f
-
-        val base = min(w, h) * 0.19f * orbScale.coerceIn(0.3f, 1.2f)
-        val breathe = when (state) {
-            OrbState.IDLE -> 1f + 0.03f * sin(t * 1.6f)
-            OrbState.LISTENING -> 1.04f + 0.16f * shownLevel + 0.02f * sin(t * 7f)
-            OrbState.THINKING -> 1f + 0.05f * sin(t * 5f)
-            OrbState.SPEAKING -> 1.02f + 0.12f * shownLevel
-        }
-        val r = max(1f, base * breathe * pop)
-
-        val hueNow = when (state) {
-            OrbState.THINKING -> hue + 20f * sin(t * 2f)
-            else -> hue
-        }
-        val bright = if (state == OrbState.IDLE) 0.85f else 1f
-
-        val cy0 = cos(yaw)
-        val sy0 = sin(yaw)
-        val cp = cos(pitch)
-        val sp = sin(pitch)
-
-        // big soft glow behind everything
-        val glowR = r * (2.6f + 0.6f * shownLevel) * (0.6f + 0.4f * glow)
-        paint.shader = RadialGradient(
-            cx, cy, glowR,
-            intArrayOf(color(hueNow, 0.7f, 1f, (150 * glow * bright).toInt()), color(hueNow, 0.9f, 0.8f, (55 * glow).toInt()), Color.TRANSPARENT),
-            floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(cx, cy, glowR, paint)
-        paint.shader = null
-
-        // speaking ripples
-        if (state == OrbState.SPEAKING || state == OrbState.LISTENING) {
-            line.shader = null
-            for (k in 0 until 3) {
-                val ph = ((t * 0.9f + k / 3f) % 1f)
-                line.strokeWidth = r * 0.03f
-                line.color = color(hueNow, 0.5f, 1f, ((1f - ph) * 120 * (0.3f + shownLevel)).toInt())
-                canvas.drawCircle(cx, cy, r * (1.1f + ph * 1.5f), line)
-            }
-        }
-
-        // dust: rotate each mote, then the whole cloud by the view angle
-        val n = px.size
-        val dustScale = if (mini) 0.6f else 1f
-        val swirl = (1f - rv) * 4f
-        val spread = (0.15f + 0.85f * rv) * (1f + 0.25f * shownLevel)
-        val front = ArrayList<Int>(n)
-        val sx = FloatArray(n)
-        val syy = FloatArray(n)
-        val sz = FloatArray(n)
-        for (i in 0 until n) {
-            val a = t * pSpeed[i] * spin + swirl
-            val ca = cos(a)
-            val sa = sin(a)
-            var x = (px[i] * ca - pz[i] * sa) * spread
-            var z = (px[i] * sa + pz[i] * ca) * spread
-            var y = (py[i] + 0.05f * sin(t * 0.8f + pPhase[i])) * spread
-            val x2 = x * cy0 - z * sy0
-            val z2 = x * sy0 + z * cy0
-            val y2 = y * cp - z2 * sp
-            val z3 = y * sp + z2 * cp
-            x = x2
-            y = y2
-            z = z3
-            val f = 3.6f / (3.6f - z)
-            sx[i] = cx + x * r * f
-            syy[i] = cy + y * r * f
-            sz[i] = z
-            if (z >= 0f) front.add(i)
-        }
-        paint.style = Paint.Style.FILL
-        for (i in 0 until n) {
-            if (sz[i] < 0f) drawMote(canvas, i, sx[i], syy[i], sz[i], r, hueNow, t, dustScale)
-        }
-
-        // rings behind the core
-        drawRings(canvas, cx, cy, r, hueNow, t, cy0, sy0, cp, sp, false)
-
-        // the core bulb
-        val hx = cx - r * 0.25f * sin(yaw)
-        val hy = cy - r * 0.3f * cos(pitch)
-        paint.shader = RadialGradient(
-            hx, hy, r * 1.15f,
-            intArrayOf(Color.WHITE, color(hueNow, 0.25f, 1f, 255), color(hueNow, 0.85f, 1f * bright, 255), color(hueNow, 1f, 0.35f, 255)),
-            floatArrayOf(0f, 0.22f, 0.62f, 1f), Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(cx, cy, r, paint)
-        paint.shader = null
-
-        // energy swirls inside the core
-        line.shader = null
-        line.strokeWidth = r * 0.035f
-        for (k in 0 until 3) {
-            val a0 = t * (1.2f + k * 0.4f) * (if (k % 2 == 0) 1f else -1f) * spin * 57.3f
-            line.color = color(hueNow, 0.2f, 1f, 90 + (80 * shownLevel).toInt())
-            val rr = r * (0.45f + k * 0.15f)
-            canvas.drawArc(cx - rr, cy - rr, cx + rr, cy + rr, a0, 70f + 40f * shownLevel, false, line)
-        }
-
-        // bright hot center
-        paint.shader = RadialGradient(
-            cx, cy, r * 0.5f,
-            intArrayOf(color(0f, 0f, 1f, 230), Color.TRANSPARENT),
-            null, Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(cx, cy, r * 0.5f, paint)
-        paint.shader = null
-
-        // rings in front of the core
-        drawRings(canvas, cx, cy, r, hueNow, t, cy0, sy0, cp, sp, true)
-
-        for (i in front) drawMote(canvas, i, sx[i], syy[i], sz[i], r, hueNow, t, dustScale)
-
-        // flash when it first pops open
-        if (rv < 0.45f) {
-            val fl = 1f - rv / 0.45f
-            paint.shader = RadialGradient(
-                cx, cy, max(1f, base * 1.8f),
-                intArrayOf(color(0f, 0f, 1f, (255 * fl).toInt()), color(hue, 0.6f, 1f, (140 * fl).toInt()), Color.TRANSPARENT),
-                floatArrayOf(0f, 0.3f, 1f), Shader.TileMode.CLAMP
+        // soft dark wash behind the orb, touches pass through it
+        if (prefs.getBoolean("dim", true)) {
+            val d = View(context)
+            d.setBackgroundColor(0xFF000000.toInt())
+            d.alpha = 0f
+            val dl = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
             )
-            canvas.drawCircle(cx, cy, base * 1.8f, paint)
-            paint.shader = null
-        }
-
-        postInvalidateOnAnimation()
-    }
-
-    private fun drawMote(canvas: Canvas, i: Int, x: Float, y: Float, z: Float, r: Float, h: Float, t: Float, scale: Float) {
-        val depth = ((z + 2.2f) / 4.4f).coerceIn(0f, 1f)
-        val twinkle = 0.55f + 0.45f * sin(t * 2.2f + pPhase[i])
-        val a = (40 + 200 * depth * twinkle).toInt()
-        paint.color = color(h + (pPhase[i] * 6f), 0.35f, 1f, a)
-        canvas.drawCircle(x, y, r * 0.018f * pSize[i] * (0.6f + depth) * scale, paint)
-    }
-
-    private fun drawRings(
-        canvas: Canvas, cx: Float, cy: Float, r: Float, h: Float, t: Float,
-        cy0: Float, sy0: Float, cp: Float, sp: Float, frontPass: Boolean
-    ) {
-        val rings = ringCount.coerceIn(0, 6)
-        val steps = if (mini) 40 else 90
-        val busy = if (state == OrbState.THINKING) 3f else 1f
-        for (k in 0 until rings) {
-            val radius = (1.35f + k * 0.22f) * (0.4f + 0.6f * reveal.coerceIn(0f, 1f))
-            val tiltX = 1.1f + k * 0.55f
-            val tiltZ = k * 1.1f
-            val turn = t * (0.5f + k * 0.25f) * (if (k % 2 == 0) 1f else -1f) * spin * busy
-            val ctx = cos(tiltX)
-            val stx = sin(tiltX)
-            val ctz = cos(tiltZ)
-            val stz = sin(tiltZ)
-            line.strokeWidth = r * (if (k == 0) 0.03f else 0.018f)
-            var prevX = 0f
-            var prevY = 0f
-            var prevZ = 0f
-            for (s in 0..steps) {
-                val a = s.toFloat() / steps * 6.2832f + turn
-                // dashed HUD look on every other ring
-                var x = cos(a) * radius
-                var y = 0f
-                var z = sin(a) * radius
-                // tilt ring
-                val y1 = y * ctx - z * stx
-                val z1 = y * stx + z * ctx
-                y = y1
-                z = z1
-                val x1 = x * ctz - y * stz
-                val y2 = x * stz + y * ctz
-                x = x1
-                y = y2
-                // view angle
-                val x3 = x * cy0 - z * sy0
-                val z3 = x * sy0 + z * cy0
-                val y3 = y * cp - z3 * sp
-                val z4 = y * sp + z3 * cp
-                val f = 3.6f / (3.6f - z4)
-                val qx = cx + x3 * r * f
-                val qy = cy + y3 * r * f
-                if (s > 0) {
-                    val midZ = (z4 + prevZ) / 2f
-                    val isFront = midZ >= 0f
-                    val dashed = k % 2 == 1 && (s / 3) % 2 == 0
-                    if (isFront == frontPass && !dashed) {
-                        val depth = ((midZ + 2.5f) / 5f).coerceIn(0f, 1f)
-                        line.color = color(h, 0.45f, 1f, (50 + 170 * depth).toInt())
-                        canvas.drawLine(prevX, prevY, qx, qy, line)
-                    }
-                }
-                prevX = qx
-                prevY = qy
-                prevZ = z4
+            dl.alpha = 0.55f
+            try {
+                wm.addView(d, dl)
+                dim = d
+                d.animate().alpha(0.75f).setDuration(400).start()
+            } catch (ex: Exception) {
             }
         }
+
+        val v = OrbView(context)
+        applyLook(v, context)
+        v.reveal = 0f
+        v.setOnClickListener { assistant?.tap() }
+        v.setOnLongClickListener {
+            hide()
+            true
+        }
+
+        val cap = TextView(context)
+        cap.setTextColor(Color.WHITE)
+        cap.textSize = 16f
+        cap.gravity = Gravity.CENTER
+        cap.setShadowLayer(dp(6).toFloat(), 0f, 0f, 0xFF000000.toInt())
+        cap.setPadding(dp(18), dp(4), dp(18), dp(4))
+        cap.maxLines = 4
+        val cb = GradientDrawable()
+        cb.cornerRadius = dp(16).toFloat()
+        cb.setColor(0x66000000)
+        cap.background = cb
+        cap.visibility = View.INVISIBLE
+
+        val col = LinearLayout(context)
+        col.orientation = LinearLayout.VERTICAL
+        col.gravity = Gravity.CENTER_HORIZONTAL
+        col.addView(v, LinearLayout.LayoutParams(dp(330), dp(330)))
+        val capLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        capLp.topMargin = -dp(20)
+        col.addView(cap, capLp)
+
+        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        val lp = WindowManager.LayoutParams(
+            dp(340), WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            flags, PixelFormat.TRANSLUCENT
+        )
+        when (prefs.getInt("pos", 1)) {
+            0 -> {
+                lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                lp.y = dp(40)
+            }
+            2 -> {
+                lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                lp.y = dp(60)
+            }
+            else -> lp.gravity = Gravity.CENTER
+        }
+
+        wm.addView(col, lp)
+        box = col
+        orb = v
+        caption = cap
+        closing = false
+        onOpenChange?.invoke(true)
+        try {
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        } catch (ex: Exception) {
+        }
+        v.popIn()
+        v.postDelayed({
+            if (greet && !closing && box != null) assistant?.wake()
+        }, 650L)
+    }
+
+    private fun showCaption(who: String, text: String) {
+        val c = caption ?: return
+        c.removeCallbacks(clearCaption)
+        if (text.isBlank()) return
+        c.visibility = View.VISIBLE
+        when (who) {
+            "you" -> {
+                c.setTextColor(0xFFB8E6FF.toInt())
+                c.text = "\u201C" + text + "\u201D"
+            }
+            "live" -> {
+                c.setTextColor(0xCCB8E6FF.toInt())
+                c.text = text + "\u2026"
+            }
+            else -> {
+                c.setTextColor(Color.WHITE)
+                c.text = text
+                c.postDelayed(clearCaption, 9000L)
+            }
+        }
+    }
+
+    fun hide() {
+        if (box == null || closing) return
+        closing = true
+        assistant?.stop()
+        caption?.animate()?.alpha(0f)?.setDuration(200)?.start()
+        dim?.animate()?.alpha(0f)?.setDuration(400)?.start()
+        val v = orb
+        if (v == null) finish() else v.popOut { finish() }
+    }
+
+    private fun finish() {
+        try {
+            pill?.invoke()?.alpha = 1f
+        } catch (ex: Exception) {
+        }
+        box?.let {
+            try {
+                wm.removeView(it)
+            } catch (ex: Exception) {
+            }
+        }
+        dim?.let {
+            try {
+                wm.removeView(it)
+            } catch (ex: Exception) {
+            }
+        }
+        box = null
+        dim = null
+        orb = null
+        caption = null
+        closing = false
+        onOpenChange?.invoke(false)
     }
 }
