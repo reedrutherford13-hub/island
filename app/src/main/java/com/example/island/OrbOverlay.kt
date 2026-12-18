@@ -23,7 +23,9 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
 
     private var box: FrameLayout? = null
     private var orb: OrbView? = null
-    private var shape: GradientDrawable? = null
+    private var glow: View? = null
+    private var pillShape: GradientDrawable? = null
+    private var glowShape: GradientDrawable? = null
     private var params: WindowManager.LayoutParams? = null
     private var anim: ValueAnimator? = null
     private var closing = false
@@ -39,7 +41,6 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
     }
 
     fun toggle() {
-        toast(if (box == null) "Orb: opening" else "Orb: closing")
         if (box == null) show() else hide()
     }
 
@@ -73,13 +74,24 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
             true
         }
 
-        val bg = GradientDrawable()
-        bg.setColor(0xF2050508.toInt())
-        bg.setStroke(dp(1), 0x33FFFFFF)
-        bg.cornerRadius = min(startW, startH) / 2f
+        // solid pill look that fades out while the orb grows
+        val ps = GradientDrawable()
+        ps.setColor(0xFA0A0A0E.toInt())
+        ps.setStroke(dp(1), 0x33FFFFFF)
+        ps.cornerRadius = min(startW, startH) / 2f
+
+        // soft dark haze that fades in behind the dust
+        val gs = GradientDrawable()
+        gs.setGradientType(GradientDrawable.RADIAL_GRADIENT)
+        gs.setColors(intArrayOf(0xB0000000.toInt(), 0x00000000))
+        gs.setGradientRadius(dp(20).toFloat())
+        val g = View(context)
+        g.background = gs
+        g.alpha = 0f
 
         val b = FrameLayout(context)
-        b.background = bg
+        b.background = ps
+        b.addView(g, FrameLayout.LayoutParams(-1, -1))
         b.addView(v, FrameLayout.LayoutParams(-1, -1))
 
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -98,7 +110,9 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
 
         box = b
         orb = v
-        shape = bg
+        glow = g
+        pillShape = ps
+        glowShape = gs
         params = lp
         closing = false
         progress = 0f
@@ -138,8 +152,11 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
         lp.width = max(dp(20), (startW + (target - startW) * e).toInt())
         lp.height = max(dp(20), (startH + (target - startH) * e).toInt())
         lp.y = dp(10) + (dp(110) * e).toInt()
-        shape?.cornerRadius = min(lp.width, lp.height) / 2f
         val fade = ((e - 0.35f) / 0.65f).coerceIn(0f, 1f)
+        pillShape?.cornerRadius = min(lp.width, lp.height) / 2f
+        pillShape?.setAlpha((255 * (1f - fade)).toInt())
+        glowShape?.setGradientRadius(max(dp(10), min(lp.width, lp.height) / 2).toFloat())
+        glow?.alpha = fade
         orb?.alpha = fade
         orb?.scaleX = 0.6f + 0.4f * fade
         orb?.scaleY = 0.6f + 0.4f * fade
@@ -162,7 +179,9 @@ class OrbOverlay(private val context: Context, private val pill: () -> View) {
         }
         box = null
         orb = null
-        shape = null
+        glow = null
+        pillShape = null
+        glowShape = null
         params = null
         closing = false
         progress = 0f
