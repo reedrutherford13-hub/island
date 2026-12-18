@@ -21,7 +21,7 @@ import kotlin.math.*
 
 class IslandService : Service() {
     companion object { var instance: IslandService? = null }
-    private val orbOverlay by lazy { OrbOverlay(this) { root } }
+    val orbOverlay by lazy { OrbOverlay(this) { root } }
 
     private val orange = Color.parseColor("#FF9F0A")
     private val red = Color.parseColor("#FF453A")
