@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="jarvis_access_desc">Lets Jarvis read the screen and tap, swipe and type when you give him a voice command.</string>
+</resources>
