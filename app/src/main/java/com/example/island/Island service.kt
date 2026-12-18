@@ -163,8 +163,8 @@ class IslandService : Service() {
         tag = false
         scaleType = ImageView.ScaleType.CENTER
         background = tile(false)
-        setPadding(dp(10), dp(10), dp(10), dp(10))
-        layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply { setMargins(dp(4), 0, dp(4), 0) }
+        setPadding(dp(9), dp(9), dp(9), dp(9))
+        layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { setMargins(dp(3), 0, dp(3), 0) }
         setOnClickListener { f(); poke(6000) }
     }
 
@@ -263,6 +263,7 @@ class IslandService : Service() {
             addView(tog(IconKind.BLUETOOTH) { openSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) })
             addView(timerBtn)
             addView(tog(IconKind.ORB) { orbOverlay.toggle() })
+            addView(tog(IconKind.SLIDERS) { orbOverlay.toggleSettings() })
         }
         vol = SeekBar(this).apply {
             max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
@@ -391,7 +392,7 @@ class IslandService : Service() {
         when (m) {
             0 -> animateTo(dp(126), dp(36))
             1 -> animateTo(dp(290), dp(64))
-            2 -> { animateTo(dp(340), dp(246)); poke(6000) }
+            2 -> { animateTo(dp(356), dp(246)); poke(6000) }
             else -> animateTo(dp(340), dp(150))
         }
         sync(controls); sync(toggles); sync(volRow); sync(callRow)
