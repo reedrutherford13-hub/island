@@ -37,7 +37,7 @@ class WakeService : Service() {
     private var resumeAt = 0L
     private var fails = 0
     private var muted = false
-    private val names = listOf("jarvis", "jarvas", "jervis", "jarvus", "gervas")
+    private val names = listOf("jarvis", "jarvas", "jervis", "jarvus", "gervas", "javis", "jarviss", "jarvi")
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -229,18 +229,14 @@ class WakeService : Service() {
     }
 
     private fun wakeUp(cmd: String) {
-        val svc = IslandService.instance
-        if (svc == null) {
-            try {
-                Toast.makeText(this, "Start the island first, sir.", Toast.LENGTH_LONG).show()
-            } catch (e: Exception) {
-            }
-            resumeAt = System.currentTimeMillis() + 5000L
-            return
-        }
         mute(false)
         WakeBus.pendingCommand = cmd
         WakeBus.holdUntil = System.currentTimeMillis() + 20000L
-        svc.orbOverlay.show(true)
+        val svc = JarvisService.instance
+        if (svc != null) {
+            svc.orb.show(true)
+        } else {
+            JarvisService.start(this, true)
+        }
     }
 }
