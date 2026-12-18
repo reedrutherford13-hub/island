@@ -147,7 +147,7 @@ class IslandService : Service() {
     private fun tog(e: String, f: () -> Unit) = TextView(this).apply {
         text = e; textSize = 17f; gravity = Gravity.CENTER; tag = false
         background = disc(false)
-        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { setMargins(dp(6), 0, dp(6), 0) }
+        layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { setMargins(dp(4), 0, dp(4), 0) }
         setOnClickListener { f(); poke(6000) }
     }
 
@@ -239,6 +239,7 @@ class IslandService : Service() {
             })
             addView(tog("🔵") { openSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) })
             addView(timerBtn)
+            addView(tog("🔮") { orbOverlay.toggle() })
         }
         vol = SeekBar(this).apply {
             max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
