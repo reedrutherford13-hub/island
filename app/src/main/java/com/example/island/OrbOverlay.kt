@@ -10,20 +10,17 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
 import android.provider.Settings
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowManager
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.min
 
 enum class IconKind { TORCH, BELL, VIBRATE, WIFI, BLUETOOTH, TIMER, ORB, SLIDERS }
 
-// simple line icons drawn on a 24 by 24 grid (still used by the old island screen)
+// simple line icons on a 24 by 24 grid (kept for the old island screen)
 class IconDrawable(private val kind: IconKind, private var color: Int = Color.WHITE) : Drawable() {
     private var alphaValue = 255
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -77,16 +74,10 @@ class IconDrawable(private val kind: IconKind, private var color: Int = Color.WH
                 canvas.drawRoundRect(RectF(8f, 4f, 16f, 20f), 2.5f, 2.5f, p)
                 canvas.drawLine(4.5f, 9f, 4.5f, 15f, p)
                 canvas.drawLine(19.5f, 9f, 19.5f, 15f, p)
-                canvas.drawLine(2f, 10.5f, 2f, 13.5f, p)
-                canvas.drawLine(22f, 10.5f, 22f, 13.5f, p)
             }
             IconKind.WIFI -> {
-                val cx = 12f
-                val cy = 19.5f
-                for (r in floatArrayOf(14f, 9.5f, 5f)) {
-                    canvas.drawArc(RectF(cx - r, cy - r, cx + r, cy + r), 225f, 90f, false, p)
-                }
-                canvas.drawPoint(cx, cy, p)
+                for (r in floatArrayOf(14f, 9.5f, 5f)) canvas.drawArc(RectF(12f - r, 19.5f - r, 12f + r, 19.5f + r), 225f, 90f, false, p)
+                canvas.drawPoint(12f, 19.5f, p)
             }
             IconKind.BLUETOOTH -> {
                 val bt = Path()
@@ -108,15 +99,9 @@ class IconDrawable(private val kind: IconKind, private var color: Int = Color.WH
                 canvas.drawCircle(12f, 12f, 3.5f, p)
             }
             IconKind.SLIDERS -> {
-                canvas.drawLine(3f, 6f, 5.8f, 6f, p)
-                canvas.drawLine(10.2f, 6f, 21f, 6f, p)
-                canvas.drawCircle(8f, 6f, 2.2f, p)
-                canvas.drawLine(3f, 12f, 13.8f, 12f, p)
-                canvas.drawLine(18.2f, 12f, 21f, 12f, p)
-                canvas.drawCircle(16f, 12f, 2.2f, p)
-                canvas.drawLine(3f, 18f, 7.8f, 18f, p)
-                canvas.drawLine(12.2f, 18f, 21f, 18f, p)
-                canvas.drawCircle(10f, 18f, 2.2f, p)
+                canvas.drawLine(3f, 6f, 21f, 6f, p)
+                canvas.drawLine(3f, 12f, 21f, 12f, p)
+                canvas.drawLine(3f, 18f, 21f, 18f, p)
             }
         }
         canvas.restore()
@@ -139,31 +124,30 @@ class IconDrawable(private val kind: IconKind, private var color: Int = Color.WH
 // loads every look setting onto an orb
 fun applyLook(v: OrbView, context: Context) {
     val p = context.getSharedPreferences("orb", Context.MODE_PRIVATE)
-    v.orbScale = p.getFloat("size", 1f).coerceIn(0.3f, 1.2f)
+    v.orbScale = p.getFloat("size", 1f).coerceIn(0.4f, 1.3f)
     v.hue = p.getInt("hue2", 200).toFloat()
+    v.sat = p.getFloat("sat", 0.75f)
     v.glow = p.getFloat("glow", 1f)
     v.spin = p.getFloat("spin", 1f)
-    v.ringCount = p.getInt("rings", 3)
-    v.dust = p.getInt("dust", 140)
+    v.dust = p.getInt("specks", 3500)
 }
 
-// the floating Jarvis orb that pops up over any app
+// the floating Jarvis orb that materializes at the bottom of the screen, like Siri.
+// Only the orb is shown: no captions, no cards.
 class OrbOverlay(private val context: Context, private val pill: (() -> View)? = null) {
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private fun dp(v: Int) = (v * context.resources.displayMetrics.density).toInt()
 
-    private var box: LinearLayout? = null
-    private var dim: View? = null
     private var orb: OrbView? = null
-    private var caption: TextView? = null
+    private var orbLp: WindowManager.LayoutParams? = null
     private var assistant: Assistant? = null
     private var closing = false
-    private val clearCaption = Runnable { caption?.text = "" }
+    private val touchBack = Runnable { setTouchable(true) }
 
     var onOpenChange: ((Boolean) -> Unit)? = null
 
     val isOpen: Boolean
-        get() = box != null
+        get() = orb != null
 
     private fun toast(msg: String) {
         try {
@@ -173,10 +157,10 @@ class OrbOverlay(private val context: Context, private val pill: (() -> View)? =
     }
 
     fun toggle() {
-        if (box == null) show(true) else hide()
+        if (orb == null) show(true) else hide()
     }
 
-    // opens the look tab of the Jarvis app
+    // opens the Look page of the Jarvis app
     fun toggleSettings() {
         try {
             val i = Intent(context, OrbActivity::class.java)
@@ -189,9 +173,13 @@ class OrbOverlay(private val context: Context, private val pill: (() -> View)? =
     }
 
     fun show(greet: Boolean = true) {
-        if (box != null) return
+        if (orb != null) {
+            // already open: just wake him again
+            if (greet && !closing) assistant?.wake()
+            return
+        }
         if (!Settings.canDrawOverlays(context)) {
-            toast("Jarvis needs Display over other apps. Open the Jarvis app, Setup tab.")
+            toast("Jarvis needs Display over other apps. Open the Jarvis app, Setup.")
             return
         }
         try {
@@ -202,134 +190,82 @@ class OrbOverlay(private val context: Context, private val pill: (() -> View)? =
     }
 
     private fun open(greet: Boolean) {
-        val prefs = context.getSharedPreferences("orb", Context.MODE_PRIVATE)
-        val a = assistant ?: Assistant(context) { s -> orb?.state = s }
-        assistant = a
-        a.onLevel = { lv -> orb?.level = lv }
-        a.onLine = { who, text -> showCaption(who, text) }
-
-        try {
-            pill?.invoke()?.alpha = 0f
-        } catch (ex: Exception) {
-        }
-
-        // soft dark wash behind the orb, touches pass through it
-        if (prefs.getBoolean("dim", true)) {
-            val d = View(context)
-            d.setBackgroundColor(0xFF000000.toInt())
-            d.alpha = 0f
-            val dl = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT
-            )
-            dl.alpha = 0.55f
-            try {
-                wm.addView(d, dl)
-                dim = d
-                d.animate().alpha(0.75f).setDuration(400).start()
-            } catch (ex: Exception) {
-            }
-        }
-
         val v = OrbView(context)
         applyLook(v, context)
         v.reveal = 0f
+        val a = assistant ?: Assistant(context) { s -> orb?.state = s }
+        assistant = a
+        a.onLevel = { lv -> orb?.level = lv }
+        a.onWord = { orb?.pulse() }
+        a.onLine = null
+        a.speakOut = true
         v.setOnClickListener { assistant?.tap() }
         v.setOnLongClickListener {
             hide()
             true
         }
 
-        val cap = TextView(context)
-        cap.setTextColor(Color.WHITE)
-        cap.textSize = 16f
-        cap.gravity = Gravity.CENTER
-        cap.setShadowLayer(dp(6).toFloat(), 0f, 0f, 0xFF000000.toInt())
-        cap.setPadding(dp(18), dp(4), dp(18), dp(4))
-        cap.maxLines = 4
-        val cb = GradientDrawable()
-        cb.cornerRadius = dp(16).toFloat()
-        cb.setColor(0x66000000)
-        cap.background = cb
-        cap.visibility = View.INVISIBLE
-
-        val col = LinearLayout(context)
-        col.orientation = LinearLayout.VERTICAL
-        col.gravity = Gravity.CENTER_HORIZONTAL
-        col.addView(v, LinearLayout.LayoutParams(dp(330), dp(330)))
-        val capLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        capLp.topMargin = -dp(20)
-        col.addView(cap, capLp)
-
-        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        val lp = WindowManager.LayoutParams(
-            dp(340), WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            flags, PixelFormat.TRANSLUCENT
-        )
-        when (prefs.getInt("pos", 1)) {
-            0 -> {
-                lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                lp.y = dp(40)
-            }
-            2 -> {
-                lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                lp.y = dp(60)
-            }
-            else -> lp.gravity = Gravity.CENTER
+        try {
+            pill?.invoke()?.alpha = 0f
+        } catch (ex: Exception) {
         }
 
-        wm.addView(col, lp)
-        box = col
+        val size = dp(340)
+        val lp = WindowManager.LayoutParams(
+            size, size,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        lp.y = dp(6)
+        lp.windowAnimations = 0
+        wm.addView(v, lp)
         orb = v
-        caption = cap
+        orbLp = lp
         closing = false
         onOpenChange?.invoke(true)
         try {
-            v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
         } catch (ex: Exception) {
         }
         v.popIn()
+        // start listening while the dust is still gathering
         v.postDelayed({
-            if (greet && !closing && box != null) assistant?.wake()
-        }, 650L)
+            if (greet && !closing && orb != null) assistant?.wake()
+        }, 450L)
     }
 
-    private fun showCaption(who: String, text: String) {
-        val c = caption ?: return
-        c.removeCallbacks(clearCaption)
-        if (text.isBlank()) return
-        c.visibility = View.VISIBLE
-        when (who) {
-            "you" -> {
-                c.setTextColor(0xFFB8E6FF.toInt())
-                c.text = "\u201C" + text + "\u201D"
-            }
-            "live" -> {
-                c.setTextColor(0xCCB8E6FF.toInt())
-                c.text = text + "\u2026"
-            }
-            else -> {
-                c.setTextColor(Color.WHITE)
-                c.text = text
-                c.postDelayed(clearCaption, 9000L)
-            }
+    // lets Jarvis's own swipes and taps go through the orb to the app underneath
+    fun passThrough(ms: Long) {
+        val v = orb ?: return
+        setTouchable(false)
+        v.removeCallbacks(touchBack)
+        v.postDelayed(touchBack, ms)
+    }
+
+    private fun setTouchable(on: Boolean) {
+        val v = orb ?: return
+        val lp = orbLp ?: return
+        val f = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val want = if (on) lp.flags and f.inv() else lp.flags or f
+        if (want == lp.flags) return
+        lp.flags = want
+        try {
+            wm.updateViewLayout(v, lp)
+        } catch (ex: Exception) {
         }
     }
 
     fun hide() {
-        if (box == null || closing) return
+        val v = orb ?: return
+        if (closing) return
         closing = true
         assistant?.stop()
-        caption?.animate()?.alpha(0f)?.setDuration(200)?.start()
-        dim?.animate()?.alpha(0f)?.setDuration(400)?.start()
-        val v = orb
-        if (v == null) finish() else v.popOut { finish() }
+        v.popOut { finish() }
     }
 
     private fun finish() {
@@ -337,22 +273,14 @@ class OrbOverlay(private val context: Context, private val pill: (() -> View)? =
             pill?.invoke()?.alpha = 1f
         } catch (ex: Exception) {
         }
-        box?.let {
+        orb?.let {
             try {
                 wm.removeView(it)
             } catch (ex: Exception) {
             }
         }
-        dim?.let {
-            try {
-                wm.removeView(it)
-            } catch (ex: Exception) {
-            }
-        }
-        box = null
-        dim = null
         orb = null
-        caption = null
+        orbLp = null
         closing = false
         onOpenChange?.invoke(false)
     }

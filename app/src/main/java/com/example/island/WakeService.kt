@@ -5,45 +5,86 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
+import android.os.BatteryManager
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.widget.Toast
-import java.util.Locale
 
-// small shared notes between the wake word service and the assistant
+// small shared notes between the wake word service, the orb and the assistant
 object WakeBus {
     @Volatile var running = false
     @Volatile var orbActive = false
     @Volatile var holdUntil = 0L
     @Volatile var pendingCommand = ""
+    @Volatile var announce = ""
+    @Volatile var announceKind = ""
+    @Volatile var paused = false
 }
 
-// listens for the name "Jarvis" and opens the orb
+// listens for "Jarvis" while the screen is on, pauses when it turns off.
+// Also watches the battery so Jarvis can warn you when it runs low.
 class WakeService : Service() {
     private val h = Handler(Looper.getMainLooper())
-    private var rec: SpeechRecognizer? = null
+    private var ear: Ear? = null
     private var listening = false
     private var startedAt = 0L
     private var resumeAt = 0L
     private var fails = 0
-    private var muted = false
-    private val names = listOf("jarvis", "jarvas", "jervis", "jarvus", "gervas", "javis", "jarviss", "jarvi")
+    private var screenOn = true
+    private var registered = false
+
+    private val prefs by lazy { getSharedPreferences("orb", Context.MODE_PRIVATE) }
+
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOn = false
+                    stopEar()
+                    Hush.unmute(c)
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    if (!screenOn) resumeAt = System.currentTimeMillis() + 700L
+                    screenOn = true
+                }
+            }
+        }
+    }
+
+    private val battery = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            if (level < 0 || scale <= 0) return
+            val status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+            Proactive.onBattery(c, level * 100 / scale, charging)
+        }
+    }
 
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
         goForeground()
-        mute(false)
+        if (!registered) {
+            registered = true
+            val sf = IntentFilter()
+            sf.addAction(Intent.ACTION_SCREEN_OFF)
+            sf.addAction(Intent.ACTION_SCREEN_ON)
+            sf.addAction(Intent.ACTION_USER_PRESENT)
+            registerReceiver(screen, sf)
+            registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }
+        screenOn = Proactive.screenOn(this)
         if (!WakeBus.running) {
             WakeBus.running = true
             h.post(loop)
@@ -53,187 +94,145 @@ class WakeService : Service() {
 
     override fun onDestroy() {
         WakeBus.running = false
+        WakeBus.paused = false
         h.removeCallbacksAndMessages(null)
-        killRec()
-        mute(false)
+        stopEar()
+        if (registered) {
+            try {
+                unregisterReceiver(screen)
+            } catch (e: Exception) {
+            }
+            try {
+                unregisterReceiver(battery)
+            } catch (e: Exception) {
+            }
+            registered = false
+        }
+        Hush.unmute(this)
         super.onDestroy()
+    }
+
+    // somebody else is using the mic (voice note, video call): stay out of the way
+    private fun micBusy(): Boolean = try {
+        // 1999 is the phone's own hotword listener (like Bixby), which is always on
+        (getSystemService(AUDIO_SERVICE) as AudioManager).activeRecordingConfigurations.any { it.clientAudioSource != 1999 }
+    } catch (e: Exception) {
+        false
     }
 
     private val loop = object : Runnable {
         override fun run() {
             if (!WakeBus.running) return
             val now = System.currentTimeMillis()
-            val busy = WakeBus.orbActive || now < WakeBus.holdUntil
+            val busy = WakeBus.orbActive || now < WakeBus.holdUntil || !screenOn || Proactive.inCall(this@WakeService)
+            WakeBus.paused = !screenOn
             if (busy) {
-                killRec()
-                mute(false)
+                if (listening) stopEar()
             } else {
-                if (muted && isMusicPlaying()) mute(false)
-                if (listening && now - startedAt > 15000L) {
-                    killRec()
+                Hush.check(this@WakeService)
+                if (listening && now - startedAt > 30000L) {
+                    stopEar()
+                    resumeAt = now + 150L
                 } else if (!listening && now >= resumeAt) {
-                    mute(true)
-                    startRec()
+                    if (micBusy()) resumeAt = now + 3000L else startEar()
                 }
             }
-            h.postDelayed(this, 300)
-        }
-    }
-
-    private fun isMusicPlaying(): Boolean {
-        return try {
-            (getSystemService(AUDIO_SERVICE) as AudioManager).isMusicActive
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    // hides the little start-up beep of the speech recognizer while it listens for the name
-    private fun mute(on: Boolean) {
-        if (on == muted) return
-        if (on && isMusicPlaying()) return
-        muted = on
-        try {
-            val am = getSystemService(AUDIO_SERVICE) as AudioManager
-            val dir = if (on) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
-            for (st in intArrayOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM)) {
-                try {
-                    am.adjustStreamVolume(st, dir, 0)
-                } catch (e: Exception) {
-                }
-            }
-        } catch (e: Exception) {
+            h.postDelayed(this, 350)
         }
     }
 
     private fun goForeground() {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
-            NotificationChannel("wake", "Jarvis listening", NotificationManager.IMPORTANCE_LOW)
-        )
+        nm.createNotificationChannel(NotificationChannel("wake", "Jarvis listening", NotificationManager.IMPORTANCE_MIN))
         val n = Notification.Builder(this, "wake")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Jarvis is listening for his name")
-            .setContentText("Say Jarvis, sir. Turn this off in the Island app with the orb icon.")
+            .setContentText("Only while the screen is on. Turn it off in Jarvis > Powers.")
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= 30) {
-            startForeground(2, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            startForeground(3, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else {
-            startForeground(2, n)
+            startForeground(3, n)
         }
     }
 
-    private fun killRec() {
-        val r = rec
-        rec = null
+    private fun stopEar() {
+        ear?.cancel()
+        ear = null
         listening = false
-        if (r != null) {
-            try {
-                r.cancel()
-            } catch (e: Exception) {
-            }
-            try {
-                r.destroy()
-            } catch (e: Exception) {
-            }
-        }
     }
 
-    private fun startRec() {
+    private fun sens(): Int = prefs.getInt("sens", 1)
+
+    private fun startEar() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             stopSelf()
             return
         }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            resumeAt = System.currentTimeMillis() + 10000L
-            return
+        val e = Ear(this)
+        e.useOnDevice = prefs.getBoolean("ondevice_wake", true)
+        // the on-device listener makes no start-up ding, so it needs no muting
+        e.mute = !e.usingOnDevice
+        e.preferOffline = true
+        e.silenceMs = prefs.getInt("pause_ms", 1300).toLong()
+        e.maxResults = 5
+        e.maxMs = 28000L
+        e.onPartial = null
+        e.onFinal = { list ->
+            listening = false
+            ear = null
+            fails = 0
+            resumeAt = System.currentTimeMillis() + 120L
+            check(list)
         }
-        val r = SpeechRecognizer.createSpeechRecognizer(this)
-        rec = r
+        e.onFail = { code, partial ->
+            listening = false
+            ear = null
+            if (partial.isNotBlank() && WakeWords.find(partial, sens()) >= 0) {
+                fails = 0
+                resumeAt = System.currentTimeMillis() + 120L
+                check(listOf(partial))
+            } else if (code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                // heard nothing, normal: go again right away
+                fails = 0
+                resumeAt = System.currentTimeMillis() + 120L
+            } else {
+                // busy or broken: back off a little more each time
+                fails++
+                resumeAt = System.currentTimeMillis() + minOf(fails, 8) * 900L
+            }
+        }
+        ear = e
         listening = true
         startedAt = System.currentTimeMillis()
-        var done = false
-        r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-
-            override fun onPartialResults(partialResults: Bundle?) {}
-
-            override fun onError(error: Int) {
-                if (done) return
-                done = true
-                // 6 = heard nothing, 7 = no match. Those are normal.
-                val bad = error != 6 && error != 7
-                finish(r, bad)
-            }
-
-            override fun onResults(results: Bundle?) {
-                if (done) return
-                done = true
-                val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                finish(r, false)
-                if (list != null) heard(list)
-            }
-        })
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
-        i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-        i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-        i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-        r.startListening(i)
-    }
-
-    private fun finish(r: SpeechRecognizer, bad: Boolean) {
-        if (bad) {
+        if (!e.start()) {
+            listening = false
+            ear = null
             fails++
-            resumeAt = System.currentTimeMillis() + minOf(fails, 6) * 1000L
-        } else {
-            fails = 0
-            resumeAt = System.currentTimeMillis() + 100L
-        }
-        h.post {
-            if (rec === r) {
-                rec = null
-                listening = false
-            }
-            try {
-                r.cancel()
-            } catch (e: Exception) {
-            }
-            try {
-                r.destroy()
-            } catch (e: Exception) {
-            }
+            resumeAt = System.currentTimeMillis() + 8000L
         }
     }
 
-    private fun heard(list: List<String>) {
-        for (t in list) {
-            val low = t.lowercase(Locale.ROOT)
-            for (n in names) {
-                val idx = low.indexOf(n)
-                if (idx >= 0) {
-                    val from = minOf(t.length, idx + n.length)
-                    val cmd = t.substring(from).trim().trimStart(',', '.', '!', '?', ' ')
-                    wakeUp(cmd)
-                    return
-                }
-            }
+    private fun check(list: List<String>) {
+        val s = sens()
+        for (t in list.take(5)) {
+            val cmd = WakeWords.commandAfter(t, s) ?: continue
+            wakeUp(cmd)
+            return
         }
     }
 
     private fun wakeUp(cmd: String) {
-        mute(false)
+        Hush.unmute(this)
         WakeBus.pendingCommand = cmd
         WakeBus.holdUntil = System.currentTimeMillis() + 20000L
         val svc = JarvisService.instance
         if (svc != null) {
+            if (svc.orb.isOpen) {
+                // already open: the orb's own listener takes it from here
+                return
+            }
             svc.orb.show(true)
         } else {
             JarvisService.start(this, true)

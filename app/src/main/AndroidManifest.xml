@@ -12,8 +12,12 @@
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <queries>
@@ -27,11 +31,15 @@
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
+        <intent>
+            <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+        </intent>
+        <package android:name="com.spotify.music" />
     </queries>
-    <application android:label="Jarvis" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity android:name=".MainActivity" android:exported="false" />
+    <application android:label="Jarvis" android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".OrbActivity" android:label="Jarvis" android:exported="true"
             android:theme="@android:style/Theme.Material.NoActionBar"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -56,7 +64,6 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-        <service android:name=".IslandService" android:exported="false" />
         <service android:name=".JarvisService" android:exported="false" />
         <service android:name=".WakeService" android:exported="false" android:foregroundServiceType="microphone" />
         <service android:name=".OrbTile" android:exported="true"
@@ -76,10 +83,12 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/jarvis_access" />
         </service>
         <service android:name=".NotifListener" android:exported="true"
+            android:label="Jarvis"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+        <receiver android:name=".ReminderReceiver" android:exported="false" />
     </application>
 </manifest>
