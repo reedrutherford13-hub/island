@@ -18,6 +18,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.speech.SpeechRecognizer
+import android.app.PendingIntent
 
 // small shared notes between the wake word service, the orb and the assistant
 object WakeBus {
@@ -28,6 +29,11 @@ object WakeBus {
     @Volatile var announce = ""
     @Volatile var announceKind = ""
     @Volatile var paused = false
+    // elapsedRealtime when the wake word was heard, 0 if the orb was opened another way
+    @Volatile var wakeAt = 0L
+    // the wake came from the on-device engine, so its audio can be handed to the recognizer
+    @Volatile var fromEngine = false
+    @Volatile var restartedInBackground = false
 }
 
 // listens for "Jarvis" while the screen is on, pauses when it turns off.
@@ -43,6 +49,9 @@ class WakeService : Service() {
     private var registered = false
 
     private val prefs by lazy { getSharedPreferences("orb", Context.MODE_PRIVATE) }
+    private var engineMode = false
+    private var warnedSilent = false
+    private val onHit: (WakeHit) -> Unit = { hit -> h.post { heardWakeWord(hit) } }
 
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -74,7 +83,11 @@ class WakeService : Service() {
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
+        Timing.init(this)
         goForeground()
+        // i == null means Android restarted us in the background after killing us. A microphone service
+        // started that way only hears silence, so watch for it and ask sir to tap to fix it.
+        WakeBus.restartedInBackground = i == null
         if (!registered) {
             registered = true
             val sf = IntentFilter()
@@ -97,6 +110,7 @@ class WakeService : Service() {
         WakeBus.paused = false
         h.removeCallbacksAndMessages(null)
         stopEar()
+        stopEngine()
         if (registered) {
             try {
                 unregisterReceiver(screen)
@@ -120,10 +134,81 @@ class WakeService : Service() {
         false
     }
 
+    private fun startEngine(): Boolean {
+        if (!WakeEngine.available(this)) return false
+        if (!WakeEngine.listeners.contains(onHit)) WakeEngine.listeners.add(onHit)
+        return WakeEngine.start(this)
+    }
+
+    private fun stopEngine() {
+        WakeEngine.listeners.remove(onHit)
+        if (WakeEngine.running) WakeEngine.stop()
+    }
+
+    // the on-device engine heard "Jarvis" or "Hey Jarvis"
+    private fun heardWakeWord(hit: WakeHit) {
+        val svc = JarvisService.instance
+        if (svc != null && svc.orb.isOpen) {
+            // the orb is already up: this is sir talking over him or calling him again
+            svc.orb.wakeWordAgain()
+            return
+        }
+        if (WakeBus.orbActive && svc?.orb?.isOpen != true) return // the Jarvis app is open and handles its own listening
+        if (Proactive.inCall(this)) return
+        WakeBus.wakeAt = hit.at
+        WakeBus.fromEngine = true
+        WakeBus.pendingCommand = ""
+        WakeBus.holdUntil = System.currentTimeMillis() + 20000L
+        if (svc != null) svc.orb.show(true) else JarvisService.start(this, true)
+    }
+
+    private fun warnSilent() {
+        if (warnedSilent) return
+        warnedSilent = true
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel("wake_fix", "Jarvis hearing problems", NotificationManager.IMPORTANCE_DEFAULT))
+            val open = PendingIntent.getActivity(
+                this, 7, Intent(this, OrbActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("rearm", true),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val n = Notification.Builder(this, "wake_fix")
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle("Jarvis can't hear you")
+                .setContentText("Android restarted him in the background, so the mic is silent. Tap to fix.")
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(8, n)
+        } catch (e: Exception) {
+        }
+    }
+
     private val loop = object : Runnable {
         override fun run() {
             if (!WakeBus.running) return
             val now = System.currentTimeMillis()
+            // ----- on-device engine: one stream, no gaps -----
+            if (WakeEngine.available(this@WakeService)) {
+                if (!engineMode) {
+                    engineMode = true
+                    stopEar()
+                }
+                val off = !screenOn || Proactive.inCall(this@WakeService)
+                WakeBus.paused = !screenOn
+                if (off) {
+                    if (WakeEngine.running) stopEngine()
+                } else if (!WakeEngine.running) {
+                    startEngine()
+                }
+                if (WakeEngine.running && WakeEngine.micSilent) warnSilent() else if (!WakeEngine.micSilent) warnedSilent = false
+                h.postDelayed(this, 400)
+                return
+            }
+            if (engineMode) {
+                engineMode = false
+                stopEngine()
+            }
             val busy = WakeBus.orbActive || now < WakeBus.holdUntil || !screenOn || Proactive.inCall(this@WakeService)
             WakeBus.paused = !screenOn
             if (busy) {
@@ -224,6 +309,7 @@ class WakeService : Service() {
     }
 
     private fun wakeUp(cmd: String) {
+        WakeBus.wakeAt = Timing.now()
         Hush.unmute(this)
         WakeBus.pendingCommand = cmd
         WakeBus.holdUntil = System.currentTimeMillis() + 20000L

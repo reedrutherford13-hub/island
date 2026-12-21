@@ -10,7 +10,11 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.media.AudioFormat
+import android.os.ParcelFileDescriptor
 import java.util.Locale
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 // silences the speech recognizer's start-up ding by muting media and system sounds while it listens
 object Hush {
@@ -144,6 +148,20 @@ object WakeWords {
 class Ear(private val ctx: Context) {
     companion object {
         @Volatile var onDeviceBroken = false
+        // the phone's recognizer refused audio handed to it by Jarvis (remembered in settings)
+        @Volatile var pipeBroken: Boolean? = null
+
+        fun pipeOk(c: Context): Boolean {
+            if (Build.VERSION.SDK_INT < 33) return false
+            val b = pipeBroken ?: c.getSharedPreferences("orb", Context.MODE_PRIVATE).getBoolean("pipe_broken", false)
+            pipeBroken = b
+            return !b
+        }
+
+        fun markPipeBroken(c: Context) {
+            pipeBroken = true
+            c.getSharedPreferences("orb", Context.MODE_PRIVATE).edit().putBoolean("pipe_broken", true).apply()
+        }
 
         fun onDeviceAvailable(c: Context): Boolean {
             if (Build.VERSION.SDK_INT < 31 || onDeviceBroken) return false
@@ -168,12 +186,24 @@ class Ear(private val ctx: Context) {
     var preferOffline = false
     var maxResults = 5
     var maxMs = 20000L
+    // hand the recognizer the wake engine's audio, starting this many ms back, instead of opening the mic again.
+    // 0 = normal mic. Keeps the words said right after "Jarvis".
+    var feedBackMs = 0
+    // true while this session is getting its audio from the wake engine
+    var piped = false
+        private set
+    private var pipeOut: ParcelFileDescriptor.AutoCloseOutputStream? = null
+    private var pipeSink: ((ShortArray, Int) -> Unit)? = null
+    private var pipeQueue: LinkedBlockingQueue<ByteArray>? = null
+    private var heldMic = false
+    private var gotSpeech = false
 
     var onReady: (() -> Unit)? = null
     var onLevel: ((Float) -> Unit)? = null
     var onPartial: ((String) -> Unit)? = null
     var onFinal: ((List<String>) -> Unit)? = null
     var onFail: ((Int, String) -> Unit)? = null
+    var onSpeechEnd: (() -> Unit)? = null
 
     val active: Boolean get() = !done
     val usingOnDevice: Boolean get() = useOnDevice && onDeviceAvailable(ctx)
@@ -181,6 +211,7 @@ class Ear(private val ctx: Context) {
     private val endpoint = Runnable {
         // he stopped talking for long enough: ask for the final words now
         if (!done) {
+            onSpeechEnd?.invoke()
             try {
                 rec?.stopListening()
             } catch (e: Exception) {
@@ -218,7 +249,9 @@ class Ear(private val ctx: Context) {
                 if (my == session) onReady?.invoke()
             }
 
-            override fun onBeginningOfSpeech() {}
+            override fun onBeginningOfSpeech() {
+                gotSpeech = true
+            }
 
             override fun onRmsChanged(rmsdB: Float) {
                 if (my == session) onLevel?.invoke(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
@@ -227,7 +260,10 @@ class Ear(private val ctx: Context) {
             override fun onBufferReceived(buffer: ByteArray?) {}
 
             override fun onEndOfSpeech() {
-                if (my == session) onLevel?.invoke(0f)
+                if (my == session) {
+                    onLevel?.invoke(0f)
+                    onSpeechEnd?.invoke()
+                }
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
@@ -247,6 +283,11 @@ class Ear(private val ctx: Context) {
                 if (my != session || done) return
                 // on-device hearing without the language pack: fall back to normal hearing
                 if (onDevice && (error == 12 || error == 13)) onDeviceBroken = true
+                // it wouldn't take our audio: remember that and use the normal mic from now on
+                if (piped && !gotSpeech && lastPartial.isBlank() &&
+                    (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_AUDIO || error == 12 || error == 13 ||
+                        System.currentTimeMillis() - startedAt < 1500L)
+                ) markPipeBroken(ctx)
                 finish()
                 onFail?.invoke(error, lastPartial)
             }
@@ -273,19 +314,96 @@ class Ear(private val ctx: Context) {
         i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, silenceMs)
         i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, silenceMs)
         if (preferOffline) i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-        if (mute && !onDevice) Hush.mute(ctx)
+        gotSpeech = false
+        piped = false
+        var readEnd: ParcelFileDescriptor? = null
+        if (feedBackMs > 0 && WakeEngine.running && pipeOk(ctx)) {
+            try {
+                val p = ParcelFileDescriptor.createPipe()
+                readEnd = p[0]
+                startPipe(p[1])
+                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, p[0])
+                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, WakeEngine.RATE)
+                piped = true
+            } catch (e: Exception) {
+                stopPipe()
+                readEnd = null
+            }
+        }
+        if (!piped && WakeEngine.running) {
+            // the recognizer opens the mic itself: the wake engine steps aside until it's done
+            WakeEngine.holdMic(true)
+            heldMic = true
+        }
+        if (mute && !onDevice && !piped) Hush.mute(ctx)
         try {
             r.startListening(i)
         } catch (e: Exception) {
             finish()
             return false
+        } finally {
+            try {
+                readEnd?.close()
+            } catch (e: Exception) {
+            }
         }
         h.postDelayed(tooLong, maxMs)
         return true
     }
 
+    // feeds the recognizer: first the last moments of audio (so "Jarvis, what's..." keeps its words), then live audio
+    private fun startPipe(write: ParcelFileDescriptor) {
+        val out = ParcelFileDescriptor.AutoCloseOutputStream(write)
+        val q = LinkedBlockingQueue<ByteArray>()
+        pipeOut = out
+        pipeQueue = q
+        val back = WakeEngine.recent(feedBackMs)
+        q.put(toBytes(back, back.size))
+        val sink: (ShortArray, Int) -> Unit = { b, n -> q.offer(toBytes(b, n)) }
+        pipeSink = sink
+        WakeEngine.sinks.add(sink)
+        Thread({
+            try {
+                while (true) {
+                    val chunk = q.poll(2, TimeUnit.SECONDS) ?: continue
+                    if (chunk.isEmpty()) break
+                    out.write(chunk)
+                }
+            } catch (e: Exception) {
+            }
+            try {
+                out.close()
+            } catch (e: Exception) {
+            }
+        }, "jarvis-pipe").start()
+    }
+
+    private fun toBytes(s: ShortArray, n: Int): ByteArray {
+        val b = ByteArray(n * 2)
+        for (i in 0 until n) {
+            b[i * 2] = (s[i].toInt() and 0xff).toByte()
+            b[i * 2 + 1] = ((s[i].toInt() shr 8) and 0xff).toByte()
+        }
+        return b
+    }
+
+    private fun stopPipe() {
+        pipeSink?.let { WakeEngine.sinks.remove(it) }
+        pipeSink = null
+        pipeQueue?.offer(ByteArray(0))
+        pipeQueue = null
+        pipeOut = null
+    }
+
     private fun finish() {
         done = true
+        stopPipe()
+        if (heldMic) {
+            heldMic = false
+            WakeEngine.holdMic(false)
+        }
         h.removeCallbacks(endpoint)
         h.removeCallbacks(tooLong)
         val r = rec

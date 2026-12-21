@@ -36,7 +36,9 @@
         </intent>
         <package android:name="com.spotify.music" />
     </queries>
-    <application android:label="Jarvis" android:theme="@android:style/Theme.Material.NoActionBar">
+    <application android:label="Jarvis" android:theme="@android:style/Theme.Material.NoActionBar"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_rules">
         <activity android:name=".OrbActivity" android:label="Jarvis" android:exported="true"
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:launchMode="singleTask"

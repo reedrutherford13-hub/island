@@ -33,6 +33,7 @@ abstract class Page(val act: OrbActivity) {
     open fun onShow() {}
     open fun onResume() {}
     open fun onBack(): Boolean = false
+    open fun onHide() {}
     open fun onDestroy() {}
     var scroll: ScrollView? = null
     private var built: View? = null
@@ -70,14 +71,18 @@ class OrbActivity : Activity() {
     lateinit var powers: PowersPage
     lateinit var setup: SetupPage
     lateinit var routines: RoutinesPage
+    lateinit var wakeTest: WakeTestPage
+    lateinit var debug: DebugPage
 
-    // tab numbers kept from the old app: 0 chat, 1 look, 2 powers, 3 setup, 4 routines
+    // tab numbers kept from the old app: 0 chat, 1 look, 2 powers, 3 setup, 4 routines; new: 5 wake word test, 6 timing (hidden)
     private fun page(i: Int): Page = when (i) {
         0 -> chat
         1 -> look
         2 -> powers
         3 -> setup
-        else -> routines
+        4 -> routines
+        5 -> wakeTest
+        else -> debug
     }
 
     fun ok(p: String): Boolean = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
@@ -104,6 +109,8 @@ class OrbActivity : Activity() {
         powers = PowersPage(this)
         setup = SetupPage(this)
         routines = RoutinesPage(this)
+        wakeTest = WakeTestPage(this)
+        debug = DebugPage(this)
 
         root = FrameLayout(this)
         setContentView(root)
@@ -116,15 +123,17 @@ class OrbActivity : Activity() {
         assistant = a
 
         homeOrb.popIn()
+        rearmIfDeaf(intent)
         val start = intent?.getIntExtra("tab", -1) ?: -1
-        if (start in 0..4) openSection(start, null, false)
-        else if (prefs.getString("groq_key", "").isNullOrBlank()) openSection(3, null, false)
+        if (start in 0..PAGES) openSection(start, null, false)
+        else if (!Secrets.has(this, Secrets.GROQ)) openSection(3, null, false)
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
+        rearmIfDeaf(intent)
         val t = intent?.getIntExtra("tab", -1) ?: -1
-        if (t in 0..4) openSection(t, null, false)
+        if (t in 0..PAGES) openSection(t, null, false)
     }
 
     private fun build() {
@@ -142,7 +151,7 @@ class OrbActivity : Activity() {
         Hud.accent = Hud.accentFrom(this)
         val keep = current
         val y = if (keep >= 0) page(keep).scroll?.scrollY ?: 0 else 0
-        for (i in 0..4) page(i).reset()
+        for (i in 0..PAGES) page(i).reset()
         build()
         applyLook(homeOrb, this)
         homeOrb.reveal = 1f
@@ -166,7 +175,13 @@ class OrbActivity : Activity() {
         top.orientation = LinearLayout.HORIZONTAL
         top.gravity = Gravity.CENTER_VERTICAL
         val titles = ui.column()
-        titles.addView(ui.heading("J.A.R.V.I.S.", 24f))
+        val name = ui.heading("J.A.R.V.I.S.", 24f)
+        // hidden: hold the title to see how long each step of the last 20 requests took
+        name.setOnLongClickListener {
+            openSection(6, null, true)
+            true
+        }
+        titles.addView(name)
         titles.addView(ui.mono("Just a rather very intelligent system", 9f, Hud.DIM))
         top.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
         val clock = ui.mono(SimpleDateFormat("h:mm a", Locale.US).format(Date()), 12f)
@@ -240,6 +255,7 @@ class OrbActivity : Activity() {
 
     fun openSection(i: Int, from: View?, animate: Boolean) {
         if (current == i) return
+        if (current >= 0) page(current).onHide()
         val p = page(i)
         current = i
         section.removeAllViews()
@@ -288,6 +304,7 @@ class OrbActivity : Activity() {
 
     fun goHome() {
         if (current < 0) return
+        page(current).onHide()
         current = -1
         home.visibility = View.VISIBLE
         home.alpha = 0f
@@ -382,15 +399,35 @@ class OrbActivity : Activity() {
         refresh()
     }
 
+    // Android restarted the wake service in the background, where its microphone only hears silence.
+    // Now that the app is in front, restart it so the mic works again.
+    private fun rearmIfDeaf(i: Intent?) {
+        val asked = i?.getBooleanExtra("rearm", false) == true
+        if (!asked && !WakeEngine.micSilent && !WakeBus.restartedInBackground) return
+        if (!WakeBus.running || !ok(Manifest.permission.RECORD_AUDIO)) return
+        WakeBus.restartedInBackground = false
+        try {
+            stopService(Intent(this, WakeService::class.java))
+            window.decorView.postDelayed({
+                try {
+                    startForegroundService(Intent(this, WakeService::class.java))
+                } catch (e: Exception) {
+                }
+            }, 600)
+        } catch (e: Exception) {
+        }
+    }
+
     override fun onPause() {
         super.onPause()
+        if (current >= 0) page(current).onHide()
         assistant?.stop()
         WakeBus.orbActive = false
     }
 
     override fun onDestroy() {
         assistant?.shutdown()
-        for (i in 0..4) page(i).onDestroy()
+        for (i in 0..PAGES) page(i).onDestroy()
         super.onDestroy()
     }
 
@@ -403,7 +440,7 @@ class OrbActivity : Activity() {
     // what still needs doing, for the Setup tile
     fun missing(): Int {
         var n = 0
-        if (prefs.getString("groq_key", "").isNullOrBlank()) n++
+        if (!Secrets.has(this, Secrets.GROQ)) n++
         if (!ok(Manifest.permission.RECORD_AUDIO)) n++
         if (!Settings.canDrawOverlays(this)) n++
         if (JarvisAccess.instance == null) n++
@@ -429,6 +466,54 @@ class OrbActivity : Activity() {
 
     fun toast(t: String) {
         Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
+    }
+
+    // ---------- settings backup ----------
+
+    fun backupSettings() {
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/json").putExtra(Intent.EXTRA_TITLE, "jarvis-settings.json")
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_BACKUP)
+        } catch (e: Exception) {
+            toast("No file picker found.")
+        }
+    }
+
+    fun restoreSettings() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_RESTORE)
+        } catch (e: Exception) {
+            toast("No file picker found.")
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data ?: return
+        if (resultCode != RESULT_OK) return
+        when (requestCode) {
+            REQ_BACKUP -> toast(if (SettingsBackup.write(this, uri)) "Settings saved." else "Couldn't save settings.")
+            REQ_RESTORE -> {
+                val n = SettingsBackup.read(this, uri)
+                if (n < 0) toast("That isn't a Jarvis settings file.") else {
+                    toast("Restored $n settings.")
+                    JarvisService.instance?.refreshBubble()
+                    retheme()
+                }
+            }
+        }
+    }
+
+    companion object {
+        const val PAGES = 6
+        private const val REQ_BACKUP = 41
+        private const val REQ_RESTORE = 42
     }
 }
 

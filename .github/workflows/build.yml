@@ -14,8 +14,26 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
-      - run: gradle assembleDebug
+      - name: Fetch wake-word engine libraries
+        run: ./scripts/fetch-native.sh
+      - name: Load permanent signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.JARVIS_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/jarvis.jks"
+            echo "JARVIS_KEYSTORE=$RUNNER_TEMP/jarvis.jks" >> "$GITHUB_ENV"
+            echo "APK_NAME=jarvis" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No JARVIS_KEYSTORE_B64 secret. This APK uses a throwaway key and will NOT install over your current Jarvis."
+            echo "APK_NAME=jarvis-TEMP-KEY-do-not-install" >> "$GITHUB_ENV"
+          fi
+      - name: Build
+        env:
+          JARVIS_KEY_PASSWORD: ${{ secrets.JARVIS_KEY_PASSWORD }}
+        run: gradle testDebugUnitTest assembleDebug
+      - run: mv app/build/outputs/apk/debug/app-debug.apk "app/build/outputs/apk/debug/${APK_NAME}.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: island-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ${{ env.APK_NAME }}
+          path: app/build/outputs/apk/debug/${{ env.APK_NAME }}.apk

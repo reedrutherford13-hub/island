@@ -43,6 +43,9 @@ class PowersPage(act: OrbActivity) : Page(act) {
             }
             act.refresh()
         })
+        main.addView(ui.button("Test my wake word") { act.openSection(5, null, true) })
+        main.addView(ui.note(if (WakeEngine.available(act)) "Using the on-device wake engine." else "Download the hearing pack in Test my wake word for gap-free hearing. Until then he uses the old listener."))
+        main.addView(ui.note("Samsung: so the wake word isn't killed, open Settings \u203A Battery \u203A Background usage limits \u203A Never sleeping apps and add Jarvis. Also App info \u203A Battery \u203A Unrestricted."))
         val wn = ui.note("Say \u201CJarvis\u201D, or the whole thing at once: \u201CJarvis, set a timer for 5 minutes.\u201D The wake word rests while this app is open.")
         wakeNote = wn
         main.addView(wn)

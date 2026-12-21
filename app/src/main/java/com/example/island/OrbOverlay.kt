@@ -173,6 +173,10 @@ class OrbOverlay(private val context: Context, private val pill: (() -> View)? =
     }
 
     fun show(greet: Boolean = true) {
+        Timing.init(context)
+        val w = WakeBus.wakeAt
+        WakeBus.wakeAt = 0L
+        if (w > 0L) Timing.start("wake", w) else if (orb == null) Timing.start("button")
         if (orb != null) {
             // already open: just wake him again
             if (greet && !closing) assistant?.wake()
@@ -193,6 +197,7 @@ class OrbOverlay(private val context: Context, private val pill: (() -> View)? =
         val v = OrbView(context)
         applyLook(v, context)
         v.reveal = 0f
+        v.onFirstFrame = { Timing.mark("orb") }
         val a = assistant ?: Assistant(context) { s -> orb?.state = s }
         assistant = a
         a.onLevel = { lv -> orb?.level = lv }
@@ -233,10 +238,17 @@ class OrbOverlay(private val context: Context, private val pill: (() -> View)? =
         } catch (ex: Exception) {
         }
         v.popIn()
-        // start listening while the dust is still gathering
-        v.postDelayed({
+        Duck.down(context)
+        // start listening straight away, while the dust is still gathering
+        v.post {
             if (greet && !closing && orb != null) assistant?.wake()
-        }, 450L)
+        }
+    }
+
+    // the wake engine heard "Jarvis" again while the orb is up
+    fun wakeWordAgain() {
+        if (closing) return
+        assistant?.onWakeWord()
     }
 
     // lets Jarvis's own swipes and taps go through the orb to the app underneath
@@ -282,6 +294,7 @@ class OrbOverlay(private val context: Context, private val pill: (() -> View)? =
         orb = null
         orbLp = null
         closing = false
+        Duck.up(context)
         onOpenChange?.invoke(false)
     }
 }

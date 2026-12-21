@@ -6,10 +6,7 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.RadialGradient
-import android.graphics.Shader
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
@@ -23,7 +20,7 @@ import kotlin.random.Random
 
 enum class OrbState { IDLE, LISTENING, THINKING, SPEAKING }
 
-// Jarvis orb: a sphere of fine glowing dust. Drag it to look around it.
+// Jarvis orb: a sphere of fine dust, nothing else: no glow, no rings, no core, no sparkles. Drag it to look around it.
 // Drawn in batches (one drawPoints call per depth/twinkle group) with no allocations per frame.
 class OrbView(context: Context) : View(context) {
 
@@ -34,7 +31,6 @@ class OrbView(context: Context) : View(context) {
         private const val BUCKETS = 6
         private const val GROUPS = 3
         private const val KEYS = BUCKETS * GROUPS
-        private const val SPARKS = 5
 
         fun sinT(x: Float): Float = SIN[((x * (TABLE / TWO_PI)).toInt()) and (TABLE - 1)]
         fun cosT(x: Float): Float = SIN[((x * (TABLE / TWO_PI)).toInt() + TABLE / 4) and (TABLE - 1)]
@@ -64,7 +60,7 @@ class OrbView(context: Context) : View(context) {
             }
             invalidate()
         }
-    var glow = 1f
+    var glow = 1f // kept so saved settings still load; the dust orb draws no glow
     var spin = 1f
     var ringCount = 0 // kept so older code still compiles, the dust orb has no rings
     var interactive = true
@@ -80,6 +76,9 @@ class OrbView(context: Context) : View(context) {
             field = v.coerceIn(10, 8000)
             rebuild()
         }
+
+    // called once, the first time the orb is actually drawn on screen
+    var onFirstFrame: (() -> Unit)? = null
 
     // 0 to 1, how loud the voice is right now
     var level = 0f
@@ -127,8 +126,6 @@ class OrbView(context: Context) : View(context) {
     private var lastPulse = 0f
     private val pulseT = FloatArray(4) { 9f }
     private val pulseA = FloatArray(4)
-    private val sparkIdx = IntArray(SPARKS)
-    private val sparkAge = FloatArray(SPARKS) { -1f }
     private var revealAnim: ValueAnimator? = null
 
     // ---------- touch ----------
@@ -146,10 +143,6 @@ class OrbView(context: Context) : View(context) {
 
     // ---------- paint ----------
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val sparkPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val glowMatrix = Matrix()
-    private var glowShader: RadialGradient? = null
     private val bucketColor = IntArray(BUCKETS)
     private var colorsDirty = true
     private val density = resources.displayMetrics.density
@@ -164,9 +157,6 @@ class OrbView(context: Context) : View(context) {
     init {
         dotPaint.style = Paint.Style.STROKE
         dotPaint.strokeCap = Paint.Cap.ROUND
-        sparkPaint.style = Paint.Style.STROKE
-        sparkPaint.strokeCap = Paint.Cap.ROUND
-        glowPaint.style = Paint.Style.FILL
         rebuild()
     }
 
@@ -240,7 +230,6 @@ class OrbView(context: Context) : View(context) {
             freq[i] = 0.25f + r.nextFloat() * 0.55f
             grp[i] = r.nextInt(GROUPS)
         }
-        for (k in 0 until SPARKS) sparkAge[k] = -1f
         invalidate()
     }
 
@@ -295,17 +284,6 @@ class OrbView(context: Context) : View(context) {
             // near specks run hotter and whiter, far ones keep the color
             bucketColor[b] = hsv(hue, sat * (1f - 0.5f * b / (BUCKETS - 1f)), 1f)
         }
-        val c = hsv(hue, sat * 0.9f, 1f)
-        val r = Color.red(c)
-        val g = Color.green(c)
-        val bl = Color.blue(c)
-        glowShader = RadialGradient(
-            0f, 0f, 1f,
-            intArrayOf(Color.argb(150, r, g, bl), Color.argb(55, r, g, bl), Color.argb(14, r, g, bl), Color.TRANSPARENT),
-            floatArrayOf(0f, 0.35f, 0.7f, 1f), Shader.TileMode.CLAMP
-        )
-        glowPaint.shader = glowShader
-        sparkPaint.color = hsv(hue, sat * 0.25f, 1f)
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
@@ -376,6 +354,10 @@ class OrbView(context: Context) : View(context) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f || n == 0) return
+        onFirstFrame?.let {
+            onFirstFrame = null
+            it()
+        }
         if (colorsDirty) updateColors()
 
         val now = SystemClock.uptimeMillis()
@@ -425,17 +407,6 @@ class OrbView(context: Context) : View(context) {
         val flatten = 1f - 0.18f * vortex
         val rippleAmp = listenAmt * (0.025f + 0.17f * shownLevel)
         val vib = speakAmt * 0.009f
-
-        // ---------- faint glow behind it ----------
-        val gs = glowShader
-        if (gs != null && glow > 0.01f) {
-            val gr = R * (1.9f + 0.35f * shownLevel + 0.15f * speakAmt)
-            glowMatrix.setScale(gr, gr)
-            glowMatrix.postTranslate(cx, cy)
-            gs.setLocalMatrix(glowMatrix)
-            glowPaint.alpha = (255f * (0.25f + 0.55f * energy) * glow.coerceIn(0f, 1.6f) / 1.6f * rv).toInt().coerceIn(0, 255)
-            canvas.drawCircle(cx, cy, gr, glowPaint)
-        }
 
         // ---------- move every speck ----------
         java.util.Arrays.fill(counts, 0)
@@ -529,40 +500,6 @@ class OrbView(context: Context) : View(context) {
                 dotPaint.color = bucketColor[b]
                 dotPaint.alpha = a
                 canvas.drawPoints(pts, offs[key] * 2, c * 2, dotPaint)
-            }
-        }
-
-        // ---------- rare cross-shaped sparkles ----------
-        if (rv > 0.9f) {
-            if (Random.nextFloat() < dt * (0.5f + 1.2f * energy)) {
-                for (k in 0 until SPARKS) {
-                    if (sparkAge[k] < 0f) {
-                        val i = Random.nextInt(n)
-                        if (keys[i] / GROUPS >= BUCKETS / 2) {
-                            sparkIdx[k] = i
-                            sparkAge[k] = 0f
-                        }
-                        break
-                    }
-                }
-            }
-            for (k in 0 until SPARKS) {
-                if (sparkAge[k] < 0f) continue
-                sparkAge[k] += dt
-                val life = 0.7f
-                if (sparkAge[k] > life) {
-                    sparkAge[k] = -1f
-                    continue
-                }
-                val s = sinT(sparkAge[k] / life * 3.1415927f)
-                val i = sparkIdx[k]
-                val x = scrX[i]
-                val y = scrY[i]
-                val len = density * 5.5f * s * sizeK
-                sparkPaint.strokeWidth = density * 0.8f
-                sparkPaint.alpha = (230f * s).toInt().coerceIn(0, 255)
-                canvas.drawLine(x - len, y, x + len, y, sparkPaint)
-                canvas.drawLine(x, y - len, x, y + len, sparkPaint)
             }
         }
 

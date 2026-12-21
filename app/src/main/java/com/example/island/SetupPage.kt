@@ -41,7 +41,7 @@ class SetupPage(act: OrbActivity) : Page(act) {
             if (k.isEmpty()) {
                 act.toast("Paste the key first.")
             } else {
-                prefs.edit().putString("groq_key", k).apply()
+                Secrets.set(act, Secrets.GROQ, k)
                 input.setText("")
                 act.toast("Key saved.")
                 update()
@@ -62,7 +62,7 @@ class SetupPage(act: OrbActivity) : Page(act) {
         summary = sm
         pc.addView(sm)
         val pkg = Uri.parse("package:" + act.packageName)
-        perm(pc, "Brain key", "Saved above.", { !prefs.getString("groq_key", "").isNullOrBlank() }) {}
+        perm(pc, "Brain key", "Saved above.", { Secrets.has(act, Secrets.GROQ) }) {}
         perm(pc, "Microphone", "So he can hear you.", { act.ok(Manifest.permission.RECORD_AUDIO) }) {
             act.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
         }
@@ -134,16 +134,16 @@ class SetupPage(act: OrbActivity) : Page(act) {
             prefs.edit().putInt("pause_ms", it).apply()
         }))
         hc.addView(ui.note("Lower answers faster. Raise it if he cuts you off mid-sentence."))
-        hc.addView(ui.text("Wake word sensitivity", 14f, Hud.TEXT, Hud.medium).apply { setPadding(0, ui.dp(10), 0, 0) })
+        hc.addView(ui.text("Basic listener sensitivity", 14f, Hud.TEXT, Hud.medium).apply { setPadding(0, ui.dp(10), 0, 0) })
         hc.addView(ui.segmented(listOf("Strict", "Normal", "Loose"), prefs.getInt("sens", 1)) { prefs.edit().putInt("sens", it).apply() })
-        hc.addView(ui.note("Loose also accepts close mishearings like \u201CTravis\u201D. Try it if he misses you a lot."))
+        hc.addView(ui.note("Only for the old listener, used until the hearing pack is installed. Loose also accepts close mishearings like \u201CTravis\u201D. The on-device engine has its own slider in Powers \u203A Test my wake word."))
         hc.addView(ui.toggleRow("Keep listening after he answers", "Follow-ups without saying his name again, until you go quiet.", prefs.getBoolean("follow_up", true)) {
             prefs.edit().putBoolean("follow_up", it).apply()
         })
         hc.addView(ui.toggleRow("Close the orb when you go quiet", null, prefs.getBoolean("auto_close", true)) {
             prefs.edit().putBoolean("auto_close", it).apply()
         })
-        hc.addView(ui.toggleRow("Say \u201CSir?\u201D when woken", "Off = he starts listening silently.", prefs.getBoolean("greet", true)) {
+        hc.addView(ui.toggleRow("Say \u201CSir?\u201D when woken", "Off = he starts listening silently.", prefs.getBoolean("greet", false)) {
             prefs.edit().putBoolean("greet", it).apply()
         })
         val onDevice = Ear.onDeviceAvailable(act)
@@ -155,6 +155,25 @@ class SetupPage(act: OrbActivity) : Page(act) {
         })
         hc.addView(ui.toggleRow("On-device hearing for commands", "Faster but less accurate than Google's online hearing.", prefs.getBoolean("ondevice_cmd", false)) {
             prefs.edit().putBoolean("ondevice_cmd", it).apply()
+        })
+        hc.addView(ui.toggleRow("Turn music down while he listens", "Back to your volume when the orb closes.", prefs.getBoolean("duck", true)) {
+            prefs.edit().putBoolean("duck", it).apply()
+        })
+        hc.addView(ui.toggleRow("Echo cancellation", "Removes his own voice and the TV's from the wake mic, where the phone supports it.", prefs.getBoolean("mic_aec", true)) {
+            prefs.edit().putBoolean("mic_aec", it).apply()
+            WakeEngine.reconfigure(act)
+        })
+        hc.addView(ui.toggleRow("Noise suppression", "Cuts steady background noise like fans.", prefs.getBoolean("mic_ns", true)) {
+            prefs.edit().putBoolean("mic_ns", it).apply()
+            WakeEngine.reconfigure(act)
+        })
+        hc.addView(ui.toggleRow("Phone-call microphone", "Uses the mic tuned for calls, with Samsung's stronger noise cleaning. Try it if the TV wakes him.", prefs.getBoolean("mic_call_mode", false)) {
+            prefs.edit().putBoolean("mic_call_mode", it).apply()
+            WakeEngine.reconfigure(act)
+        })
+        hc.addView(ui.toggleRow("Auto gain", "Boosts quiet voices. Can also boost the TV, so it starts off.", prefs.getBoolean("mic_agc", false)) {
+            prefs.edit().putBoolean("mic_agc", it).apply()
+            WakeEngine.reconfigure(act)
         })
         hc.addView(ui.toggleRow("Speak replies in the app", null, prefs.getBoolean("speak_chat", true)) {
             prefs.edit().putBoolean("speak_chat", it).apply()
@@ -175,6 +194,14 @@ class SetupPage(act: OrbActivity) : Page(act) {
             act.toast("Chat cleared.")
         })
         col.addView(rc)
+
+        // ----- backup -----
+        col.addView(ui.label("BACKUP"))
+        val bc = ui.card()
+        bc.addView(ui.note("Save your look, voice, hearing settings, routines, playlists and notes to a file, and load them back after a reinstall. Your Groq key is never included."))
+        bc.addView(ui.button("Back up settings") { act.backupSettings() })
+        bc.addView(ui.button("Restore settings") { act.restoreSettings() })
+        col.addView(bc)
 
         val sv = ui.scroll(col)
         scroll = sv
@@ -234,7 +261,7 @@ class SetupPage(act: OrbActivity) : Page(act) {
     override fun onResume() = update()
 
     private fun testBrain() {
-        val k = prefs.getString("groq_key", "") ?: ""
+        val k = Secrets.groq(act)
         if (k.isBlank()) {
             act.toast("Save your key first.")
             return

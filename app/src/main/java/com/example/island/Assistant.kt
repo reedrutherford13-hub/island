@@ -255,7 +255,9 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
     var speakOut = true
 
     init {
+        Timing.init(context)
         voice.onStart = {
+            Timing.mark("first_audio")
             speaking = true
             onState(OrbState.SPEAKING)
             startBarge()
@@ -264,7 +266,7 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
         voice.onWord = { onWord?.invoke() }
     }
 
-    private fun key(): String = prefs.getString("groq_key", "") ?: ""
+    private fun key(): String = Secrets.groq(context)
 
     private fun notice(msg: String) {
         try {
@@ -308,6 +310,7 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
     private fun finishedSpeaking() {
         stopBarge()
         speaking = false
+        Timing.finish()
         if (!listening && !thinking) onState(OrbState.IDLE)
         if (closeAfterSpeech) {
             closeAfterSpeech = false
@@ -325,6 +328,8 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
     // ---------- interrupting him by voice while he talks ----------
 
     private fun startBarge() {
+        // the on-device wake engine already listens for "Jarvis" while he talks
+        if (WakeEngine.running) return
         if (!prefs.getBoolean("barge", true) || barge.active) return
         if (!Ear.onDeviceAvailable(context)) return
         barge.useOnDevice = true
@@ -366,6 +371,25 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
 
     // ---------- called by the orb ----------
 
+    // the on-device wake engine heard "Jarvis" while the orb was already up
+    fun onWakeWord() {
+        if (!prefs.getBoolean("barge", true) && speaking) return
+        when {
+            speaking -> interrupt()
+            listening || thinking -> return
+            else -> {
+                misses = 0
+                conversation = true
+                listen()
+            }
+        }
+    }
+
+    // true for the first listen after an engine wake: the recognizer gets the audio from just before,
+    // so "Jarvis what's the time" said in one breath keeps every word
+    private var fromWake = false
+    private var wakeOnlyRetry = false
+
     // the orb has opened
     fun wake() {
         WakeBus.orbActive = true
@@ -390,7 +414,13 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
             return
         }
         misses = 0
-        if (prefs.getBoolean("greet", true)) {
+        fromWake = WakeBus.fromEngine
+        WakeBus.fromEngine = false
+        wakeOnlyRetry = false
+        if (fromWake) {
+            // no greeting after an engine wake: he is already listening to what follows "Jarvis"
+            listen()
+        } else if (prefs.getBoolean("greet", false)) {
             listenAfterSpeech = true
             val hellos = listOf("Sir?", "Yes, sir?", "At your service, sir.", "Sir?", "How can I help, sir?")
             speak(hellos[(System.currentTimeMillis() % hellos.size).toInt()])
@@ -414,6 +444,7 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
                 misses = 0
                 conversation = true
                 listenAfterSpeech = false
+                if (!Timing.active()) Timing.start("tap")
                 listen()
             }
         }
@@ -436,6 +467,7 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
         WakeBus.orbActive = false
         WakeBus.holdUntil = 0L
         WakeBus.pendingCommand = ""
+        Timing.finish()
         voice.stop()
         ear.cancel()
         stopBarge()
@@ -463,6 +495,8 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
             speaking = false
         }
         if (thinking) return
+        Timing.start("typed")
+        Timing.mark("transcript")
         handle(text.trim())
     }
 
@@ -479,14 +513,33 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
         ear.mute = true
         ear.maxResults = 5
         ear.maxMs = 15000L
-        ear.onReady = { retries = 0 }
+        ear.feedBackMs = if (fromWake) 1200 else 0
+        val cutName = fromWake
+        fromWake = false
+        if (!Timing.active()) Timing.start("followup")
+        ear.onReady = {
+            retries = 0
+            Timing.mark("listen")
+        }
+        ear.onSpeechEnd = { Timing.mark("speech_end") }
         ear.onLevel = { lv -> onLevel?.invoke(lv) }
         ear.onPartial = { p -> onLine?.invoke("live", p) }
         ear.onFinal = { list ->
             listening = false
+            Timing.mark("speech_end")
+            Timing.mark("transcript")
+            Timing.note("engine", (if (ear.usingOnDevice) "phone on-device" else "phone default") + if (ear.piped) " (fed by wake engine)" else "")
             onLevel?.invoke(0f)
             misses = 0
-            heard(pick(list))
+            var said = pick(list)
+            if (cutName) said = WakeWords.commandAfter(said, 1) ?: said
+            if (cutName && !wakeOnlyRetry && (said.isBlank() || WakeWords.find(said, 1) >= 0 && Routines.norm(said).split(' ').size == 1)) {
+                // sir said "Jarvis" and paused: keep listening quietly instead of answering "Sir?"
+                wakeOnlyRetry = true
+                main.post { listen() }
+            } else {
+                heard(said)
+            }
         }
         ear.onFail = { code, partial -> missed(code, partial) }
         listening = true
@@ -603,6 +656,7 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
     }
 
     private fun handle(said: String) {
+        Timing.note("heard", said)
         onLine?.invoke("you", said)
         logLine("you", said)
         val low = Routines.norm(said)
@@ -668,12 +722,14 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
         // ----- his own routines -----
         val r = Routines.match(context, said)
         if (r != null) {
+            Timing.note("route", "routine")
             runRoutine(r)
             return
         }
 
         // ----- good morning briefing -----
         if (low.startsWith("good morning") && low.length < 40) {
+            Timing.note("route", "briefing")
             briefing()
             return
         }
@@ -688,6 +744,7 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
         // ----- quick commands right on the phone -----
         val q = QuickCommands.parse(context, said)
         if (q != null) {
+            Timing.note("route", "instant")
             carryOut(q.say, q.steps, q.close)
             return
         }
@@ -697,6 +754,7 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
             notice("I need my brain key for that one, sir. Open the Jarvis app and tap Setup.")
             return
         }
+        Timing.note("route", "ai")
         think(said)
     }
 
@@ -709,8 +767,10 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
         val snapshot = JSONArray(history.toString())
         val facts = info()
         val myGen = gen
+        Timing.mark("ai_sent")
         Thread {
             val reply = Brain.ask(k, snapshot, said, facts)
+            Timing.mark("first_token")
             main.post {
                 if (myGen == gen) {
                     thinking = false
@@ -730,6 +790,7 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
     }
 
     private fun askSend(steps: List<Step>) {
+        Timing.mark("answer")
         pendingSend = steps
         listenAfterSpeech = true
         val sb = StringBuilder()
@@ -761,6 +822,7 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
 
     // says the answer and runs the steps
     private fun carryOut(say: String, steps: List<Step>, close: Boolean = false) {
+        Timing.mark("answer")
         closeAfterSpeech = close || steps.any { it.action == "close_orb" }
         listenAfterSpeech = conversation && !closeAfterSpeech && prefs.getBoolean("follow_up", true)
         speak(say)
@@ -862,6 +924,8 @@ class Assistant(private val context: Context, private val onState: (OrbState) ->
             main.post {
                 if (myGen == gen) {
                     thinking = false
+                    Timing.note("route", "data:" + step.action)
+                    Timing.mark("answer")
                     listenAfterSpeech = conversation && prefs.getBoolean("follow_up", true)
                     speak(answer)
                 }

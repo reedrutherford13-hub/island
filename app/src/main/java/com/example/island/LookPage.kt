@@ -113,10 +113,6 @@ class LookPage(act: OrbActivity) : Page(act) {
             prefs.edit().putFloat("size", it / 100f).apply()
             changed()
         }))
-        dc.addView(ui.sliderRow("Glow", 0, 160, (prefs.getFloat("glow", 1f) * 100).toInt(), { "$it%" }, {
-            prefs.edit().putFloat("glow", it / 100f).apply()
-            changed()
-        }))
         dc.addView(ui.sliderRow("Spin", 0, 300, (prefs.getFloat("spin", 1f) * 100).toInt(), { "$it%" }, {
             prefs.edit().putFloat("spin", it / 100f).apply()
             changed()

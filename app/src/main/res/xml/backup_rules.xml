@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android's own cloud backup may keep settings, but never the encrypted key file (it can't be decrypted elsewhere anyway) -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="secrets.xml" />
+    <exclude domain="file" path="packs" />
+</full-backup-content>
